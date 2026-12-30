@@ -110,7 +110,7 @@ function build(s) {
     el("div", { className: "details-form" }, el("label", {}, "Workday password", secret)),
     el("button", { type: "submit", className: "primary", textContent: "Save password" }), " ", el("button", { type: "button", textContent: "Forget it", onclick: () => savePassword("", "Forgotten.") }), " ",
     el("button", { type: "button", textContent: "Connect Gmail", onclick: () => api("/api/apply/gmail", {}).then(() => tell("Sign in to Gmail in the window that opened, then close that window."), (err) => tell(err.message)) }), " ", said,
-    el("p", { className: "muted", textContent: "Connect Gmail opens the app's own Chrome so you can sign in there once. After that, the app searches it for Workday's verification emails and opens the link in them. With "followUps" turned on in preferences.json, it also reads replies from the companies you applied to, to update their status in the Applied tab. It doesn't open other mail." }));
+    el("p", { className: "muted", textContent: "Connect Gmail opens the app's own Chrome so you can sign in there once. After that, the app searches it for Workday's verification emails and opens the link in them. With \"followUps\" turned on in preferences.json, it also reads replies from the companies you applied to, to update their status in the Applied tab. It doesn't open other mail." }));
   $("#apply").replaceChildren(
     el("aside", { className: "side", ariaLabel: "Filter and your details" },
       el("div", { className: "kinds", role: "group", ariaLabel: "Show only" }, ...Object.entries(FILTERS).map(([value, label]) => el("button", { type: "button", value, onclick: () => { if (!on.delete(value)) on.add(value); void tick(); } }, label, " ", el("span")))),
