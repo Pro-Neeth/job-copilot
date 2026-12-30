@@ -22,6 +22,8 @@ const fail = (err) => { $("#apply-note").textContent = err.message; };
 
 /** Starts one job and opens the popup that shows it being written and filled in. */
 export async function applyToJob(job) { await api("/api/apply/start", { jobId: job.jobId }); openWatch(job); }
+/** Opens the list of answers to copy. */
+const copyAnswers = (a) => showAnswers(a, () => api(`/api/applications/${a.jobId}/submitted`, {}).then(tick, fail));
 /** How many applications each press of Start applying or Continue does. Null is all of them. */
 const howMany = () => { const n = Math.floor(Number(localStorage.getItem("how-many"))); return n > 0 ? n : null; };
 const startAll = async () => { await api("/api/apply/start", { count: howMany() }); openWatch(); };
@@ -48,8 +50,9 @@ function followBatch({ live, applications }) {
   if (!many || !telling() || (early && !live.note)) return; // with no reason given, you pressed Stop
   const open = (state) => applications.filter((a) => a.open && a.state === state).length;
   const signin = open("signin");
+  const aside = applications.filter((a) => a.byHand && a.state === "ready").length;
   const n = new Notification(early ? "Filling in forms stopped early" : "The whole batch is filled in", {
-    body: early ? live.note : `Open in Chrome for you to check and submit: ${open("ready")}.${signin ? ` Waiting for you to sign in: ${signin}.` : ""}${full ? " More get filled in as you submit or close these." : ""}`,
+    body: early ? live.note : `Open in Chrome for you to check and submit: ${open("ready")}.${aside ? ` Set aside to finish in your normal browser: ${aside}.` : ""}${signin ? ` Waiting for you to sign in: ${signin}.` : ""}${full ? " More get filled in as you submit or close these." : ""}`,
     tag: "batch", requireInteraction: true,
   });
   n.onclick = () => { window.focus(); n.close(); };
@@ -128,13 +131,15 @@ function row(a) {
   // One that failed and was then skipped may have none of these, or only some.
   const made = a.state !== "failed" && a.state !== "signin";
   const pdf = (kind, label) => el("a", { href: `/documents/${a.jobId}/${kind}.pdf`, target: "_blank", rel: "noopener", textContent: label });
+  // Nothing is signed on a form that's set aside. That includes ones filled in before Lever's were.
+  const note = a.byHand ? a.note.replace("Agreed to or signed for you", "Agree to or sign these yourself") : a.note;
   return el("li", {}, el("strong", { textContent: a.title }), el("span", { className: "meta", textContent: `${a.company} · ${a.postedAt ? `posted ${day(a.postedAt)} (${ago(a.postedAt)})` : "posting date not given"}${a.state === "skipped" ? " · skipped" : ""}` }),
-    a.note ? el("p", { className: "muted", textContent: a.note }) : null,
+    note ? el("p", { className: "muted", textContent: note }) : null,
     a.state === "ready" && a.needs.length ? el("div", {}, el("p", { className: "yours", textContent: `Needs you (${a.needs.length})` }), el("ul", {}, ...a.needs.map((n) => el("li", {}, n.label, el("span", { className: "muted", textContent: ` ${n.why}` }))))) : null,
     el("div", { className: "actions" },
       (a.state === "ready" || a.state === "signin") && a.open ? el("button", { type: "button", className: "primary", textContent: a.state === "signin" ? "Show the sign-in page" : "Show the form", onclick: act(`/api/applications/${a.jobId}/show`) }) : null,
-      !a.open ? el("button", { type: "button", textContent: a.state === "failed" ? "Try again" : "Open and fill again", onclick: () => applyToJob(a).then(tick, fail) }) : null,
-      a.answered && a.state !== "skipped" ? el("button", { type: "button", textContent: "Copy answers", onclick: () => showAnswers(a, act(`/api/applications/${a.jobId}/submitted`)).catch(fail) }) : null,
+      a.answered && a.state !== "skipped" ? el("button", { type: "button", className: a.byHand && a.state === "ready" ? "primary" : "", textContent: "Copy answers", onclick: () => copyAnswers(a).catch(fail) }) : null,
+      !a.open ? el("button", { type: "button", textContent: a.state === "failed" ? "Try again" : a.byHand ? "Get the answers again" : "Open and fill again", onclick: () => applyToJob(a).then(tick, fail) }) : null,
       a.state !== "skipped" ? el("button", { type: "button", textContent: "I submitted it", onclick: act(`/api/applications/${a.jobId}/submitted`) }) : null,
       a.state !== "skipped" ? el("button", { type: "button", textContent: "Skip", onclick: act(`/api/applications/${a.jobId}/skipped`) }) : null,
       made && a.pictured ? el("a", { href: `/documents/${a.jobId}/form.png`, target: "_blank", rel: "noopener", textContent: "Filled form" }) : null, made && a.papers.includes("resume") ? pdf("resume", "Resume") : null, made && a.papers.includes("letter") ? pdf("letter", "Cover letter") : null,
@@ -151,12 +156,12 @@ async function tick() {
     busy = live.running;
     followBatch(s);
     $("#apply-job").textContent = live.job ? `${live.job.title} · ${live.job.company}` : "Go through every posting";
-    $("#apply-step").textContent = live.step ? stepText(live) : "For each one, best first: write a resume and cover letter, then fill in the form in Chrome. You press Submit, and it moves to the Applied tab.";
+    $("#apply-step").textContent = live.step ? stepText(live) : "For each one, best first: write a resume and cover letter, then fill in the form in Chrome. You press Submit, and it moves to the Applied tab. Lever's are set aside with answers to copy instead.";
     $("#apply-note").textContent = live.note;
     $("#apply-plan").textContent = `Claude plan used: ${percent(s.plan.fiveHour)} of the 5-hour limit, ${percent(s.plan.week)} of the week · ${number(s.remaining)} postings to go${live.batch ? ` · ${number(live.batch.done)} of ${number(live.batch.of)} done in this batch` : ""}`;
     $("#apply-start").hidden = busy;
     $("#apply-stop").hidden = $("#apply-watch").hidden = !busy;
-    updateWatch(s);
+    updateWatch(s, copyAnswers);
     started = !!live.job;
     startLabel();
     const list = [...on].sort().join() + JSON.stringify(s.applications);
@@ -174,9 +179,10 @@ async function tick() {
       }
       // Ones you skipped, and internships that are too old or have no posting date.
       const ignored = shown.filter((a) => past(a) || a.state === "skipped");
-      const group = (title, state) => { const items = shown.filter((a) => a.state === state && !past(a)); return items.length ? [el("h2", { textContent: `${title} (${items.length})` }), el("ul", { className: "applications" }, ...items.map(row))] : []; };
+      const group = (title, state, of = () => true, hint = "") => { const items = shown.filter((a) => a.state === state && !past(a) && of(a)); return items.length ? [el("h2", { textContent: `${title} (${items.length})` }), ...(hint ? [el("p", { className: "muted", textContent: hint })] : []), el("ul", { className: "applications" }, ...items.map(row))] : []; };
       const nothing = !shown.some((a) => waiting.includes(a)) && waiting.length ? [el("p", { className: "muted", textContent: "Nothing waiting for you matches these filters." })] : [];
-      $("#applications").replaceChildren(...nothing, ...group("Sign in to carry on", "signin"), ...group("Ready for you to check and submit", "ready"), ...group("Couldn't prepare", "failed"),
+      $("#applications").replaceChildren(...nothing, ...group("Sign in to carry on", "signin"), ...group("Ready for you to check and submit", "ready", (a) => !a.byHand),
+        ...group("Set aside to finish in your normal browser", "ready", (a) => a.byHand, "Lever turns the app's Chrome away when you press Submit, so its forms aren't filled in. Press Copy answers, open the form from there, and copy each one across."), ...group("Couldn't prepare", "failed"),
         ...(ignored.length ? [el("details", { open: ignoredOpen, ontoggle: (e) => { ignoredOpen = e.currentTarget.open; } }, el("summary", { textContent: `Ignored (${ignored.length})` }), el("ul", { className: "applications" }, ...ignored.map(row)))] : []));
       document.querySelector('[data-view="apply"] span').textContent = number(s.applications.filter((a) => a.state === "ready" && !past(a)).length);
       document.querySelector('[data-view="applied"] span').textContent = number(s.applications.filter((a) => a.state === "submitted").length);

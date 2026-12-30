@@ -24,7 +24,7 @@ import { checkFollowUps, type FollowUp, type Unclear } from "./followups.ts";
 /** What the live view shows. */
 export interface Live {
   running: boolean; step: string; note: string; waitingUntil: number | null;
-  job: { id: number; title: string; company: string } | null;
+  job: { id: number; title: string; company: string; byHand: boolean } | null;
   resume: { heading: string; lines: string[] }[]; letter: string[];
   fields: { label: string; answer: string; yours: boolean }[];
   prepared: number;
@@ -41,6 +41,12 @@ export function formUrl(url: string): string {
   if (u.hostname.endsWith("ashbyhq.com")) { u.pathname = path.endsWith("/application") ? path : `${path}/application`; u.searchParams.delete("embed"); }
   return u.href;
 }
+
+/**
+ * Whether you finish this one yourself. Lever's hidden check for programs turns the app's Chrome away at Submit, so its
+ * forms are only read: the answers are worked out and set aside for you to copy across in your normal browser.
+ */
+export const byHand = (url: string): boolean => /(?:^|\.)lever\.co$/.test(new URL(url).hostname);
 
 /** What was signed or worked out for you, so you know what to look at before submitting. */
 interface Done { agreed: string[]; guessed: string[]; /** The employer whose Workday password was reset to the saved one. */ reset?: string }
@@ -272,6 +278,14 @@ export function createApplier(o: ApplierOptions) {
     return use[0]!;
   };
 
+  /** What would go into a question, worked out without touching the form. */
+  const wouldBe = (f: Field, use: string[], loose: boolean): string | null => {
+    if (f.kind === "checkboxes") return use.map((w) => pickOption(f.options, [w])).filter((x) => x !== null).join("; ") || null;
+    if (!f.options.length) return use[0]!;
+    const o = pickOption(f.options, use, loose);
+    return o && !wrongStatus(o) ? o : null;
+  };
+
   const showDocuments = (id: number) => {
     const d = o.documents.get(id);
     if (d.resume) live.resume = d.resume.data.content.entries.map((e) => ({ heading: fullHeading(e), lines: e.bullets }));
@@ -408,7 +422,11 @@ export function createApplier(o: ApplierOptions) {
     return list;
   };
 
+  /** Fills in what's on the page. For a form you finish by hand, it only works out what would go in. */
   const fillForm = async (frame: Frame, job: ApplyJob, noAi: string | null, own: boolean): Promise<{ needs: Need[] } & Done> => {
+    const hand = byHand(job.url);
+    const filling = hand ? "Working out the answers" : "Filling in the form";
+    const couldNot = hand ? "I couldn't work out an answer for this one" : "I couldn't fill this one in";
     const agreed: string[] = [];
     const guessed: string[] = [];
     const details = loadDetails(detailsPath);
@@ -428,13 +446,13 @@ export function createApplier(o: ApplierOptions) {
       if (noAi || !stuck.length) return new Map();
       live.step = "Working out a question I don't recognise";
       const clues = await workOut(stuck, { title: job.title, company: job.company, model: o.prefs().claude.documentModel, saved: o.store.answers(job.id), contact }, o.ask).catch(() => new Map<string, Clue>());
-      live.step = "Filling in the form";
+      live.step = filling;
       return clues;
     };
     const stuckOn = (fields: Field[]) => Promise.all(fields.map(async (field) => ({ field, around: await textAround(frame, field).catch(() => "") })));
 
     // Uploads go first: some sites read the resume and overwrite the other answers.
-    live.step = "Filling in the form";
+    live.step = filling;
     const boxes = (await read(frame)).filter((x) => x.kind === "file");
     const atExperience = workday && /experience/i.test(await frame.locator('[data-automation-id="progressBarActiveStep"]').first().innerText({ timeout: 1000 }).catch(() => ""));
     const both = new Set(boxes.filter((x) => holdsBoth(x, boxes, atExperience)));
@@ -452,8 +470,9 @@ export function createApplier(o: ApplierOptions) {
         // With room for one file, it's the resume.
         const add = several ? files : f.value ? [] : files.slice(0, 1);
         if (add.length) {
-          await box.setInputFiles(add.map((p) => ({ name: p.name, mimeType: "application/pdf", buffer: p.bytes })));
           show(f, add.map((p) => p.name).join(" ; "), false);
+          if (hand) continue;
+          await box.setInputFiles(add.map((p) => ({ name: p.name, mimeType: "application/pdf", buffer: p.bytes })));
           await sleep(2500);
         }
         if (add.length || f.value) continue;
@@ -461,12 +480,12 @@ export function createApplier(o: ApplierOptions) {
       const kind = fileKind(f.label) ?? fileClues.get(f.id)?.file ?? null;
       const pdf = kind === "transcript" ? transcript() : kind && !noAi && !(own && kind === "letter") ? o.documents.pdf(job.id, kind) : null;
       if (!pdf) { if (f.required || kind === "resume") { needs.push({ label: name(f), why: kind === "transcript" ? "Attach your transcript. Save it as transcript.pdf in the project folder and I'll attach it from now on" : "Attach this file yourself" }); show(f, "", true); } continue; }
-      await frame.locator(`[data-jc="${f.id}"]`).setInputFiles({ name: pdf.name, mimeType: "application/pdf", buffer: pdf.bytes });
+      if (!hand) await frame.locator(`[data-jc="${f.id}"]`).setInputFiles({ name: pdf.name, mimeType: "application/pdf", buffer: pdf.bytes });
       show(f, pdf.name, false);
       if (!fileKind(f.label)) guessed.push(`${name(f)} (${pdf.name})`);
-      await sleep(kind === "resume" ? 2500 : 800);
+      if (!hand) await sleep(kind === "resume" ? 2500 : 800);
     }
-    if (!workday) await addJobs(frame, positions(loadResume(`${o.dataDir}/master-resume.json`)).length);
+    if (!workday && !hand) await addJobs(frame, positions(loadResume(`${o.dataDir}/master-resume.json`)).length);
     // Answering one question can reveal another, so the form is read again until nothing new shows up.
     for (let pass = 0; pass < 3; pass++) {
       const key = (f: Field) => `${f.kind}|${f.label}|${f.options.join()}`;
@@ -490,6 +509,7 @@ export function createApplier(o: ApplierOptions) {
         for (const x of fresh) x.id = now.get(spot.get(x)!) ?? "gone";
       };
       const put = async (f: Field, use: string[], loose: boolean): Promise<string | null> => {
+        if (hand) return wouldBe(f, use, loose);
         await find(f);
         const went = await fill(frame, f, use, loose).catch(() => null);
         if (went !== null || f.digits || (await frame.locator(`[data-jc="${f.id}"]`).count())) return went;
@@ -510,7 +530,7 @@ export function createApplier(o: ApplierOptions) {
       }
       live.step = "Working out the answers";
       const plans = await planAnswers(frame, fresh.filter((f) => !mystery.has(f.id)), job, details, noAi !== null, own);
-      live.step = "Filling in the form";
+      live.step = filling;
       const misses: { f: Field; wanted: string }[] = [];
       const leave = (f: Field, why: string) => { needs.push({ label: name(f), why }); show(f, "", true); };
       // Settled before filling starts, because redrawing a page changes which box is which.
@@ -520,6 +540,7 @@ export function createApplier(o: ApplierOptions) {
         if (p && "use" in p) {
           if (!p.use.length) {
             if (!p.clear) continue;
+            if (hand) { show(f, f.value ? "Untick this" : "Leave this unticked", false); continue; }
             await find(f);
             if (await untick(frame, f).catch(() => false)) show(f, refuses(f.label) || /agree|consent|receive|retain|text|email|contact|updates|future/i.test(`${f.label} ${f.options.join(" ")}`) ? "Declined" : "Left unticked", false);
             else { needs.push({ label: name(f), why: "Untick this one. I couldn't" }); show(f, "", true); }
@@ -533,7 +554,7 @@ export function createApplier(o: ApplierOptions) {
             show(f, went, false);
             if (helped) guessed.push(`${name(f)} (${went})`);
             if (/^other\b/i.test(went) && /\bhear\b/i.test(f.label)) { if (!f.options.length && f.kind === "combobox") f.options = await listed(frame, f).catch(() => []); noteChoices(f); }
-            await sleep(pause);
+            if (!hand) await sleep(pause);
             continue;
           }
           // The answer is known, but none of the options is worded like it.
@@ -542,7 +563,7 @@ export function createApplier(o: ApplierOptions) {
             if (mayMatch(f, p.use[0]!, contact)) { misses.push({ f, wanted: p.use[0]! }); continue; }
           }
         }
-        const why = p && "leave" in p ? p.leave : "I couldn't fill this one in";
+        const why = p && "leave" in p ? p.leave : couldNot;
         if (workday && f.value) continue;
         if (f.required && p && !("leave" in p)) noteChoices(f);
         if (f.required || (!workday && p && "leave" in p && f.kind === "checkboxes")) leave(f, why);
@@ -550,7 +571,7 @@ export function createApplier(o: ApplierOptions) {
       const matches = await askAbout(misses.map(({ f, wanted }) => ({ field: f, around: "", wanted })));
       for (const [f, option] of misses.map(({ f }) => [f, matches.get(f.id)?.option] as const)) {
         const went = option ? await put(f, [option], false) : null;
-        if (went === null) { noteChoices(f); leave(f, "I couldn't fill this one in"); continue; }
+        if (went === null) { noteChoices(f); leave(f, couldNot); continue; }
         if (/^other\b/i.test(went)) noteChoices(f);
         show(f, went, false);
         guessed.push(`${name(f)} (${went})`);
@@ -610,14 +631,15 @@ export function createApplier(o: ApplierOptions) {
     const got = await opened.catch(() => null);
     if (!got || got.page.isClosed()) return null;
     if (!got.frame || got.frame.isDetached()) { await got.page.close().catch(() => {}); return null; }
-    await got.page.bringToFront().catch(() => {});
+    if (!byHand(got.url)) await got.page.bringToFront().catch(() => {});
     return got;
   };
 
   const prepare = async (job: ApplyJob): Promise<void> => {
-    Object.assign(live, { job: { id: job.id, title: job.title, company: job.company }, step: "Opening the application", resume: [], letter: [], fields: [] });
+    const hand = byHand(job.url);
+    Object.assign(live, { job: { id: job.id, title: job.title, company: job.company, byHand: hand }, step: "Opening the application", resume: [], letter: [], fields: [] });
     tabs.get(job.id)?.close().catch(() => {});
-    const { page, url, status, frame, own, noAi } = (await takeAhead(job.id)) ?? (await openForm(job, await (await browser()).newPage()));
+    const { page, url, status, frame, own, noAi } = (await takeAhead(job.id)) ?? (await openForm(job, hand ? await tabBehind(await browser()) : await (await browser()).newPage()));
     try {
       if (!frame) {
         const text = await page.locator("body").innerText().catch(() => "");
@@ -630,9 +652,17 @@ export function createApplier(o: ApplierOptions) {
       if (!noAi) await writeDocuments(job, own);
       getAhead(job);
       const { needs, ...done } = await fillForm(frame, job, noAi, own);
+      mkdirSync(`${o.dataDir}/documents`, { recursive: true });
+      if (hand) {
+        await record(page, job);
+        o.store.saveApplication(job.id, { state: "ready", url, needs, note: noteOf(done) }, Date.now());
+        live.prepared++;
+        live.step = "Set aside for you to finish in your normal browser";
+        await page.close();
+        return;
+      }
       await frame.evaluate(RELEASE);
       // Your record of what was filled in, and a way to look it over from the app.
-      mkdirSync(`${o.dataDir}/documents`, { recursive: true });
       await page.screenshot({ path: `${o.dataDir}/documents/${job.id}-form.png`, fullPage: true }).catch(() => {});
       o.store.saveApplication(job.id, { state: "ready", url, needs, note: noteOf(done) }, Date.now());
       await record(page, job);
@@ -656,7 +686,7 @@ export function createApplier(o: ApplierOptions) {
     const before = paused.get(job.id);
     const resumed = before ? tabs.get(job.id) : undefined;
     paused.delete(job.id);
-    Object.assign(live, { job: { id: job.id, title: job.title, company: job.company }, step: resumed ? "Carrying on with the application" : "Opening the application", resume: [], letter: [], fields: [] });
+    Object.assign(live, { job: { id: job.id, title: job.title, company: job.company, byHand: false }, step: resumed ? "Carrying on with the application" : "Opening the application", resume: [], letter: [], fields: [] });
     const url = workdayApplyUrl(job.url);
     const origin = new URL(url).origin;
     const fail = (note: string) => o.store.saveApplication(job.id, { state: "failed", url, needs: [], note }, Date.now());
@@ -816,6 +846,15 @@ export function createApplier(o: ApplierOptions) {
   };
   let began = 0;
 
+  /** Whether the next one asked for can go ahead with every place taken: its form is already open, or it's one that's only read. */
+  const needsNoPlace = (): boolean => {
+    const id = wanted[0];
+    if (id === undefined) return false;
+    if (tabs.has(id)) return true;
+    const job = o.store.applyJob(id);
+    return job !== null && byHand(job.url);
+  };
+
   const wait = async (until: () => boolean) => { while (!until() && !stopper.signal.aborted) await sleep(500); };
 
   const run = async () => {
@@ -824,12 +863,11 @@ export function createApplier(o: ApplierOptions) {
       if (!wanted.length && !all) break;
       if (!wanted.length && batchDone()) { live.step = `Done: ${live.batch!.of === 1 ? "1 application is" : `${live.batch!.of} applications are`} ready for you`; break; }
       const max = o.prefs().apply.maxOpenForms;
-      // Refilling a form that is already open replaces it, so it doesn't need a free place.
       const full = tabs.size >= max || (makeRoom && tabs.size > 3 && freemem() < LOW_MEMORY);
-      if (full && !(wanted[0] !== undefined && tabs.has(wanted[0]))) {
+      if (full && !needsNoPlace()) {
         if (makeRoom && await closeOldest()) continue;
         live.step = `${tabs.size} forms are waiting for you. I'll continue when you submit or close one`;
-        await wait(() => (tabs.size < max && !(makeRoom && tabs.size > 3 && freemem() < LOW_MEMORY)) || (wanted[0] !== undefined && tabs.has(wanted[0])));
+        await wait(() => (tabs.size < max && !(makeRoom && tabs.size > 3 && freemem() < LOW_MEMORY)) || needsNoPlace());
         continue;
       }
       const id = wanted.shift();
@@ -949,7 +987,7 @@ export function createApplier(o: ApplierOptions) {
       return mail;
     },
     mailState: (): MailCheck => mail,
-    state: () => ({ live, plan: o.plan, mail, mailOn: o.prefs().followUps.enabled, account: { email: loadResume(`${o.dataDir}/master-resume.json`).contact.email ?? "", password: password.saved, mailOpen }, details: loadDetails(detailsPath), applications: o.store.applications().map((a) => ({ ...a, open: tabs.has(a.jobId), pictured: existsSync(`${o.dataDir}/documents/${a.jobId}-form.png`), answered: existsSync(`${o.dataDir}/documents/${a.jobId}-fields.json`), old: tooOld(a.type, a.postedAt, o.prefs(), Date.now()) })), remaining: o.store.jobsToApply(password.saved).length }),
+    state: () => ({ live, plan: o.plan, mail, mailOn: o.prefs().followUps.enabled, account: { email: loadResume(`${o.dataDir}/master-resume.json`).contact.email ?? "", password: password.saved, mailOpen }, details: loadDetails(detailsPath), applications: o.store.applications().map((a) => ({ ...a, open: tabs.has(a.jobId), byHand: byHand(a.url), pictured: existsSync(`${o.dataDir}/documents/${a.jobId}-form.png`), answered: existsSync(`${o.dataDir}/documents/${a.jobId}-fields.json`), old: tooOld(a.type, a.postedAt, o.prefs(), Date.now()) })), remaining: o.store.jobsToApply(password.saved).length }),
     saveDetails: (given: Record<string, unknown>) => saveDetails(detailsPath, given),
     /** What went into the form, in its order, for finishing it by hand somewhere else. */
     async answers(jobId: number): Promise<{ fields: Live["fields"] } | null> {

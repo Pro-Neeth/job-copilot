@@ -33,8 +33,9 @@ function statusOf(live, a, mine) {
     if (live.waitingUntil) return ["Paused", "active"];
     // Everything asked for is filled in, and it waits for you to free up a place.
     if (/forms are waiting for you/.test(live.step)) return ["Waiting for you", "active"];
-    return ["Currently filling", "active"];
+    return [live.job?.byHand ? "Getting your answers ready" : "Currently filling", "active"];
   }
+  if (seen && a?.byHand && a.state === "ready") return ["Set aside for you to finish", "good"];
   if (seen) return halfway(a) ? ["Waiting for you", "active"] : DONE[a?.state] ?? ["Finished", ""];
   return live.running ? ["In line", ""] : [live.step ? "Couldn't prepare this one" : "Starting", ""];
 }
@@ -62,12 +63,12 @@ function showSheets(live) {
   shownSheets = key;
   fillSheet("live-resume", live.resume.flatMap((e) => [el("strong", { textContent: e.heading }), el("ul", {}, ...e.lines.map((l) => el("li", { textContent: l })))]), "Appears here as it's written.");
   fillSheet("live-letter", live.letter.map((p) => el("p", { textContent: p })), "Appears here as it's written.");
-  fillSheet("live-form", live.fields.length ? [el("dl", {}, ...live.fields.flatMap((f) => [el("dt", { textContent: f.label }), el("dd", { className: f.yours ? "yours" : "", textContent: f.yours ? "Left for you" : f.answer })]))] : [], "Answers appear here as they go into the form.");
+  fillSheet("live-form", live.fields.length ? [el("dl", {}, ...live.fields.flatMap((f) => [el("dt", { textContent: f.label }), el("dd", { className: f.yours ? "yours" : "", textContent: f.yours ? "Left for you" : f.answer })]))] : [], "Your answers appear here.");
 }
 
 export const stepText = (live) => live.step + (live.waitingUntil ? ` at ${new Date(live.waitingUntil).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "");
 
-export function updateWatch({ live, applications }) {
+export function updateWatch({ live, applications }, copyAnswers) {
   if (!isOpen()) return;
   const mine = following === null || live.job?.id === following;
   if (mine && live.job) { seen = true; $("#watch-job").textContent = `${live.job.title} · ${live.job.company}`; showSheets(live); }
@@ -80,6 +81,7 @@ export function updateWatch({ live, applications }) {
   const review = seen && !working && a?.state === "ready" && live.step !== "Stopped";
   const below = a?.needs.length === 1 ? "the question below" : `the ${a?.needs.length} questions below`;
   $("#watch-step").textContent = review && halfway(a) ? `Not finished yet. Answer ${below} and press Save and Continue in Chrome. The app carries on from the next page.`
+    : review && a.byHand ? `Nothing was filled in. Press Copy answers and finish it in your normal browser${a.needs.length ? `, along with ${below}` : ""}.`
     : review ? `${a.needs.length ? `Answer ${below}` : "Nothing is left for you to answer. Check it over"}, then press Submit in Chrome.`
     : mine ? (live.step === status ? "" : stepText(live))
     : seen ? ""
@@ -90,6 +92,7 @@ export function updateWatch({ live, applications }) {
   $("#watch-needs").replaceChildren(...(finished && a.needs.length ? [el("p", { className: "yours", textContent: `Needs you (${a.needs.length})` }), el("ul", {}, ...a.needs.map((n) => el("li", {}, n.label, el("span", { className: "muted", textContent: ` ${n.why}` }))))] : finished && a.state === "failed" ? [el("p", { className: "yours", textContent: a.note })] : []));
   const act = (path) => () => api(path, {}).catch((err) => { $("#watch-note").textContent = err.message; });
   actions([
+    ...(finished && a.byHand && a.state === "ready" && a.answered ? [["Copy answers", () => { $("#watch").close(); copyAnswers(a).catch((err) => { $("#apply-note").textContent = err.message; }); }, true]] : []),
     ...(finished && a.open ? [[a.state === "signin" ? "Show the sign-in page" : "Show the form", act(`/api/applications/${a.jobId}/show`), true]] : []),
     ...(live.running && !finished ? [["Stop", act("/api/apply/stop")]] : []),
   ]);

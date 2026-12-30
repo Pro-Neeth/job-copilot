@@ -4,7 +4,7 @@ Finds internships and new grad jobs that fit you, writes a tailored resume and c
 
 - **Finds jobs** from public job lists and company job boards, and filters out the ones you don't qualify for.
 - **Tailors** a one-page resume and a cover letter to each posting, using only facts from your own resume.
-- **Fills in applications** on Greenhouse, Lever, Ashby and Workday, including Workday accounts.
+- **Fills in applications** on Greenhouse, Ashby and Workday, including Workday accounts. For Lever, it gives you the answers to copy.
 - **Tracks** what is ready, what needs you, and what you've submitted.
 - **Never presses Submit.** Anything it doesn't know is left blank and listed for you.
 
@@ -137,7 +137,13 @@ Open http://127.0.0.1:4310. Keep the terminal window open while you use it, and 
 
 If a form has been closed, **Open and fill again** brings it back from your saved answers.
 
-Some sites check for programs when you press Submit and may turn the app's Chrome away. Lever says "There was an error verifying your application". The app doesn't try to get past these checks. Press **Copy answers** instead: it lists every question with your answer and a copy button, so you can finish the form in your normal browser. Then press **I submitted it**.
+### Lever applications
+
+Lever checks for programs when you press Submit and turns the app's Chrome away, and the app doesn't try to get past that. So it never fills in a Lever form. It opens the form to read the questions, writes the resume, cover letter and answers, closes it, and lists the job under **Set aside to finish in your normal browser**. These count toward a batch like any other, but don't take up one of the `maxOpenForms` places.
+
+Press **Copy answers** on one of them. It has a link to the form, your files to download, and every question with your answer and a copy button. Tick boxes, agreements and signatures are yours to do. A question the form only shows after you answer another one won't be in the list. When you've sent it, press **I submitted it**, since the app can't see your normal browser.
+
+If another site turns the app's Chrome away, **Copy answers** works for that one too.
 
 **Check every form before you submit it.** Pay special attention to the uploaded files, pay, dates and yes or no questions.
 
