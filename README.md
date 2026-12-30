@@ -172,9 +172,10 @@ The app can read Gmail for what each company sent after you applied, and update 
 "followUps": { "enabled": true, "everyHours": 24, "lookBackDays": 90 }
 ```
 
-- **How mail is matched:** by the company's name only, as whole words in the sender, subject or text, and only mail that arrived after you submitted. "Acme Robotics, Inc." is searched as "Acme Robotics". One Gmail search is made per company, and your sent mail and chats are left out.
+- **Which emails are opened:** only ones sent by the company or by a hiring system such as Greenhouse, Ashby, Lever, Workday or HackerRank, and only if they arrived after you submitted. A company's name in the text isn't enough, since many are everyday words. One Gmail search is made per company, and your sent mail and chats are left out. Opening an email marks it as read in Gmail.
+- **Which job it's about:** the title in the email, or the LLM's reading of it when the title is worded differently. If you applied to several jobs at one company and the email doesn't say which, no status changes. It's shown under each of them for you to read.
 - **How it's read:** the LLM sorts each matching email (rejection, assessment, interview, offer, a receipt, or unrelated, such as a newsletter that mentions the company). Without the LLM, it goes by the email's wording.
-- **What it changes:** statuses only move forward (applied, assessment, interview, offer), and a rejection closes an open one. Offers, acceptances, withdrawals and rejections are never changed. Each email counts once. Under each status, the app shows the email that set it.
+- **What it changes:** statuses only move forward (applied, assessment, interview, offer), and a rejection closes an open one. Offers, acceptances, withdrawals and rejections are never changed. A status you set yourself isn't changed by an email that came before it. Each email is read once. Under each status, the app shows the latest email.
 - **When:** every `everyHours` hours while `npm start` is running, and whenever you press **Check email now** in **Applied**. Applications older than `lookBackDays` days aren't searched. With the form window open it uses a tab behind the one showing; otherwise it uses a hidden Chrome that closes when it's done.
 
 The status it sets is a best guess from one email. Check it when it matters.
@@ -202,7 +203,7 @@ In `config/preferences.json`, the `claude` section sets the models and how many 
 - Everything about you stays in `data/` on your PC, which git ignores. So are PDFs, Word files and `.env` files.
 - The LLM gets the job posting, your resume without your contact details, your sample cover letter, and the form questions it helps with. It also gets your answers under **Your details**, except your address and the personal questions.
 - Your Workday password is encrypted by Windows for your login. It is only typed into employers' Workday sign-in and password reset pages.
-- In Gmail, the app only opens Workday's verification and password reset emails, and only follows links to that employer's own Workday site. With `followUps` turned on, it also searches for the companies you applied to, and opens the emails that name one. Those emails go to the LLM to be sorted, and only the subject, sender and what it decided are saved.
+- In Gmail, the app only opens Workday's verification and password reset emails, and only follows links to that employer's own Workday site. When you press **Check email now**, or with `followUps` turned on, it also searches for the companies you applied to, and opens emails sent by them or their hiring systems. Those emails go to the LLM to be sorted, and only the subject, sender, time and what it decided are saved.
 - It uses its own Chrome profile, not your everyday one. Never share the `data/` folder: that profile stays signed in to your Gmail.
 
 ## Where the jobs come from

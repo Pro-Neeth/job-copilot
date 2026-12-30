@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS etags (url TEXT PRIMARY KEY, etag TEXT NOT NULL, pref
 CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY, started_at INTEGER NOT NULL, finished_at INTEGER, boards INTEGER NOT NULL, summary TEXT);
 CREATE TABLE IF NOT EXISTS follow_ups (
   job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
-  key TEXT NOT NULL, kind TEXT NOT NULL, subject TEXT NOT NULL, sender TEXT NOT NULL, received_at INTEGER NOT NULL, seen_at INTEGER NOT NULL,
+  key TEXT NOT NULL, kind TEXT NOT NULL, subject TEXT NOT NULL, sender TEXT NOT NULL, received_at INTEGER NOT NULL, seen_at INTEGER NOT NULL, unclear INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (job_id, key)
 );
 CREATE TABLE IF NOT EXISTS mail_checks (id INTEGER PRIMARY KEY, finished_at INTEGER NOT NULL, summary TEXT NOT NULL);
@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS mail_checks (id INTEGER PRIMARY KEY, finished_at INTE
 /** Columns added after the first version; older databases get them when opened. */
 const ADDED_COLUMNS: Record<string, string> = { fit: "INTEGER", qualifies: "TEXT", fit_reason: "TEXT", fit_missing: "TEXT", fit_key: "TEXT", fit_at: "INTEGER", pay: "TEXT" };
 const ADDED_TO_APPLICATIONS: Record<string, string> = { stage: "TEXT", stage_at: "INTEGER" };
+const ADDED_TO_FOLLOW_UPS: Record<string, string> = { unclear: "INTEGER NOT NULL DEFAULT 0" };
 
 export type Status = "new" | "saved" | "hidden" | "applied";
 export type View = "best" | "possible" | "adjacent" | "saved" | "filtered";
@@ -70,6 +71,8 @@ export type ApplicationState = "ready" | "signin" | "submitted" | "skipped" | "f
 /** Where an application you've sent stands. You choose this; the app only sets the first one. */
 export const STAGES = ["applied", "assessment", "interview", "offer", "accepted", "rejected", "withdrawn"] as const;
 export type Stage = (typeof STAGES)[number];
+/** The newest email about an application. Unclear means it could be about another job you applied to there. */
+export interface LastEmail { kind: string; subject: string; at: number; unclear: 0 | 1 }
 export interface SavedAnswers { get(key: string): string[] | null; set(key: string, answer: string[]): void }
 export interface Application { state: ApplicationState; url: string; needs: Need[]; note: string }
 export interface UnreadJob { id: number; title: string; company: string; url: string }
@@ -129,6 +132,8 @@ export class Store {
     for (const [name, type] of Object.entries(ADDED_COLUMNS)) if (!have.has(name)) this.db.exec(`ALTER TABLE jobs ADD COLUMN ${name} ${type}`);
     const haveApplied = new Set((this.db.prepare("PRAGMA table_info(applications)").all() as Row[]).map((c) => c.name));
     for (const [name, type] of Object.entries(ADDED_TO_APPLICATIONS)) if (!haveApplied.has(name)) this.db.exec(`ALTER TABLE applications ADD COLUMN ${name} ${type}`);
+    const haveMail = new Set((this.db.prepare("PRAGMA table_info(follow_ups)").all() as Row[]).map((c) => c.name));
+    for (const [name, type] of Object.entries(ADDED_TO_FOLLOW_UPS)) if (!haveMail.has(name)) this.db.exec(`ALTER TABLE follow_ups ADD COLUMN ${name} ${type}`);
     // Lever only resends a list that changed, so its boards are read in full once to pick up the pay.
     if (!have.has("pay")) this.db.exec("DELETE FROM etags WHERE url LIKE 'https://api.lever.co/%'");
   }
@@ -300,21 +305,21 @@ export class Store {
   setStage(jobId: number, stage: Stage, now: number): boolean {
     return this.db.prepare("UPDATE applications SET stage = ?, stage_at = ? WHERE job_id = ? AND state = 'submitted'").run(stage, now, jobId).changes > 0;
   }
-  applications(): (Application & { jobId: number; title: string; company: string; type: JobType | null; postedAt: number | null; updatedAt: number; submittedAt: number | null; stage: Stage; stageAt: number | null; papers: string[]; lastEmail: { kind: string; subject: string; at: number } | null })[] {
-    const lastEmail = "(SELECT json_object('kind', f.kind, 'subject', f.subject, 'at', f.received_at) FROM follow_ups f WHERE f.job_id = a.job_id AND f.kind NOT IN ('other') ORDER BY f.received_at DESC LIMIT 1)";
+  applications(): (Application & { jobId: number; title: string; company: string; type: JobType | null; postedAt: number | null; updatedAt: number; submittedAt: number | null; stage: Stage; stageAt: number | null; papers: string[]; lastEmail: LastEmail | null })[] {
+    const lastEmail = "(SELECT json_object('kind', f.kind, 'subject', f.subject, 'at', f.received_at, 'unclear', f.unclear) FROM follow_ups f WHERE f.job_id = a.job_id AND f.kind NOT IN ('other') ORDER BY f.received_at DESC LIMIT 1)";
     return (this.db.prepare(`SELECT a.*, j.title, j.company, j.type, ${POSTED} AS posted, (SELECT json_group_array(d.kind) FROM documents d WHERE d.job_id = a.job_id) AS papers, ${lastEmail} AS last_email FROM applications a JOIN jobs j ON j.id = a.job_id ORDER BY a.updated_at DESC`).all() as Row[]).map((r) => ({
       jobId: r.job_id as number, title: r.title as string, company: r.company as string, type: r.type as JobType | null, state: r.state as ApplicationState, url: r.url as string,
       needs: JSON.parse(r.needs as string) as Need[], note: r.note as string, postedAt: r.posted as number | null, updatedAt: r.updated_at as number, submittedAt: r.submitted_at as number | null,
       stage: (r.stage ?? "applied") as Stage, stageAt: r.stage_at as number | null, papers: list(r.papers),
-      lastEmail: r.last_email ? JSON.parse(r.last_email as string) as { kind: string; subject: string; at: number } : null }));
+      lastEmail: r.last_email ? JSON.parse(r.last_email as string) as LastEmail : null }));
   }
 
-  /** Whether this email was already read for this application, so it never counts twice. */
-  followUpSeen(jobId: number, key: string): boolean {
-    return !!this.db.prepare("SELECT 1 FROM follow_ups WHERE job_id = ? AND key = ?").get(jobId, key);
+  /** Whether this email was already read for any of these applications, so it never counts twice. */
+  followUpSeen(jobIds: number[], key: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM follow_ups WHERE key = ? AND job_id IN (SELECT value FROM json_each(?))").get(key, JSON.stringify(jobIds));
   }
-  saveFollowUp(jobId: number, m: { key: string; kind: string; subject: string; from: string; at: number }, now: number): void {
-    this.db.prepare("INSERT OR IGNORE INTO follow_ups (job_id, key, kind, subject, sender, received_at, seen_at) VALUES (?, ?, ?, ?, ?, ?, ?)").run(jobId, m.key, m.kind, m.subject.slice(0, 300), m.from.slice(0, 300), m.at, now);
+  saveFollowUp(jobId: number, m: { key: string; kind: string; subject: string; from: string; at: number; unclear: boolean }, now: number): void {
+    this.db.prepare("INSERT OR IGNORE INTO follow_ups (job_id, key, kind, subject, sender, received_at, seen_at, unclear) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(jobId, m.key, m.kind, m.subject.slice(0, 300), m.from.slice(0, 300), m.at, now, Number(m.unclear));
   }
   finishMailCheck(now: number, summary: unknown): void { this.db.prepare("INSERT INTO mail_checks (finished_at, summary) VALUES (?, ?)").run(now, JSON.stringify(summary)); }
   lastMailCheck(): { at: number; summary: unknown } | null {

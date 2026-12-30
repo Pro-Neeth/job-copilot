@@ -19,7 +19,7 @@ import type { Preferences } from "./preferences.ts";
 import { loadResume } from "./resume.ts";
 import { companyKey, titleKey } from "./text.ts";
 import { tooOld } from "./evaluate.ts";
-import { checkFollowUps, type FollowUp } from "./followups.ts";
+import { checkFollowUps, type FollowUp, type Unclear } from "./followups.ts";
 
 /** What the live view shows. */
 export interface Live {
@@ -83,7 +83,7 @@ interface Opened { page: Page; url: string; status: number; frame: Frame | null;
  */
 const KEYCHAIN = process.platform === "darwin" ? { ignoreDefaultArgs: ["--use-mock-keychain"] } : {};
 
-export interface MailCheck { running: boolean; at: number | null; looked: number; changed: FollowUp[]; error: string | null }
+export interface MailCheck { running: boolean; at: number | null; looked: number; changed: FollowUp[]; /** Emails that didn't say which job they're about. */ unclear: Unclear[]; error: string | null }
 
 export interface ApplierOptions {
   store: Store; documents: Documents; ask: AskClaude; plan: PlanUsage; dataDir: string; prefs: () => Preferences;
@@ -121,7 +121,7 @@ export function createApplier(o: ApplierOptions) {
   /** While Gmail is read with no form window open, a hidden Chrome holds the profile, and the form window waits for it. */
   let reading: Promise<unknown> | null = null;
   const last = o.store.lastMailCheck();
-  const mail: MailCheck = { running: false, at: last?.at ?? null, looked: 0, changed: [], error: null, ...(last?.summary as Partial<MailCheck> | undefined), ...(last ? { at: last.at } : {}) };
+  const mail: MailCheck = { running: false, at: last?.at ?? null, looked: 0, changed: [], unclear: [], error: null, ...(last?.summary as Partial<MailCheck> | undefined), ...(last ? { at: last.at } : {}) };
 
   const browser = async (): Promise<BrowserContext> => {
     while (reading) await reading.catch(() => {});
@@ -933,8 +933,8 @@ export function createApplier(o: ApplierOptions) {
           const { prefs } = o;
           const got = await checkFollowUps({ store: o.store, ask: o.ask, model: prefs().claude.model, settings: prefs().followUps, tab, dryRun, log: (line) => console.log(`Email: ${line}`) });
           const now = Date.now();
-          Object.assign(mail, { at: now, looked: got.looked, changed: got.changed, error: got.signedOut ? "Gmail isn't signed in to the app's Chrome. Press Connect Gmail in the Apply tab" : null });
-          if (!dryRun) o.store.finishMailCheck(now, { looked: got.looked, changed: got.changed, error: mail.error });
+          Object.assign(mail, { at: now, looked: got.looked, changed: got.changed, unclear: got.unclear, error: got.signedOut ? "Gmail isn't signed in to the app's Chrome. Press Connect Gmail in the Apply tab" : null });
+          if (!dryRun) o.store.finishMailCheck(now, { looked: got.looked, changed: got.changed, unclear: got.unclear, error: mail.error });
         } catch (err) {
           mail.error = (err as Error).message.split("\n")[0]!;
         } finally {

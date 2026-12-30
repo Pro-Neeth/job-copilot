@@ -37,7 +37,9 @@ function row(a) {
     el("td", {}, el("strong", { textContent: a.title }), el("span", { className: "meta", textContent: a.company })),
     el("td", { className: "when", title: new Date(a.submittedAt).toLocaleString(), textContent: day(a.submittedAt) }),
     el("td", {}, status, a.stageAt ? el("div", { className: "muted small", textContent: `since ${day(a.stageAt)}` }) : null,
-      a.lastEmail ? el("div", { className: "muted small", title: a.lastEmail.subject, textContent: `Email ${day(a.lastEmail.at)}: ${a.lastEmail.subject.length > 48 ? `${a.lastEmail.subject.slice(0, 47)}…` : a.lastEmail.subject}` }) : null),
+      a.lastEmail ? el("div", { className: "muted small", title: a.lastEmail.subject, textContent: `Email ${day(a.lastEmail.at)}: ${a.lastEmail.subject.length > 48 ? `${a.lastEmail.subject.slice(0, 47)}…` : a.lastEmail.subject}` }) : null,
+      // Goes away once you've set a status yourself.
+      a.lastEmail?.unclear && KINDS[a.lastEmail.kind] && (a.stageAt ?? 0) <= a.lastEmail.at ? el("div", { className: "small unclear", textContent: `${KINDS[a.lastEmail.kind]}, but it doesn't say which job at ${a.company}. Read it and set the status.` }) : null),
     el("td", {}, el("div", { className: "links" },
       a.papers.includes("resume") ? link(`/documents/${a.jobId}/resume.pdf`, "Resume") : null,
       a.papers.includes("letter") ? link(`/documents/${a.jobId}/letter.pdf`, "Cover letter") : null,
@@ -64,12 +66,15 @@ function render() {
       : el("p", { className: "muted", textContent: "Nothing here yet. When you submit an application, it moves here from the Apply tab." }));
 }
 
+/** What an email that doesn't name its job looks like. */
+const KINDS = { rejection: "Looks like a rejection", assessment: "Looks like an assessment", interview: "Looks like an interview", offer: "Looks like an offer" };
+
 /** The "Check email now" button, and how the last check went. */
 function mailLine() {
   const when = (t) => new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   const said = !mail ? "" : mail.running ? "Reading Gmail for replies from these companies…"
     : mail.error ? `Last email check didn't finish: ${mail.error}`
-    : mail.at ? `Email checked ${when(mail.at)}: ${mail.changed.length ? mail.changed.map((c) => `${c.company} → ${STAGES[c.stage][0]}`).join(", ") : "no status changes"}.${mailOn ? " Checks again every day while the app is open." : ""}`
+    : mail.at ? `Email checked ${when(mail.at)}: ${mail.changed.length ? mail.changed.map((c) => `${c.company} → ${STAGES[c.stage][0]}`).join(", ") : "no status changes"}.${mail.unclear?.length ? ` For you to read: ${mail.unclear.map((u) => `${u.company}, "${u.subject}"`).join("; ")}.` : ""}${mailOn ? " Checks again every day while the app is open." : ""}`
     : mailOn ? "Email is checked once a day while the app is open." : "";
   const check = async () => {
     try { await api("/api/applications/check-mail", {}); } catch (err) { say(err.message); }
