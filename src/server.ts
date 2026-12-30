@@ -120,6 +120,8 @@ async function handle(app: App, req: IncomingMessage, res: ServerResponse): Prom
       try { await app.applier.savePassword(p); return send(res, 200, { ok: true }); } catch (err) { return send(res, 400, { error: (err as Error).message }); }
     }
     if (url.pathname === "/api/apply/gmail") { const why = await app.applier.connectMail(); return why ? send(res, 409, { error: why }) : send(res, 200, { ok: true }); }
+    // Reading Gmail can take a few minutes, so it carries on after this answers; the Applied tab shows how it went.
+    if (url.pathname === "/api/applications/check-mail") { void app.applier.checkMail(); return send(res, 202, { checking: true }); }
     if (url.pathname === "/api/apply/details") return send(res, 200, app.applier.saveDetails(((await readJson(req)) ?? {}) as Record<string, unknown>));
     const application = /^\/api\/applications\/(\d+)\/(show|submitted|skipped|undo|stage)$/.exec(url.pathname);
     if (application) {

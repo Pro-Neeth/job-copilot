@@ -88,6 +88,15 @@ server.on("error", (err: NodeJS.ErrnoException) => {
 });
 server.listen(port, "127.0.0.1", () => console.log(`Job Copilot is running at http://127.0.0.1:${port}\nKeep this window open. Press Ctrl+C to stop.`));
 
+// Employers' replies are read from Gmail about once a day, when that's turned on, for as long as the app is open.
+setInterval(() => {
+  const { enabled, everyHours } = prefs.followUps;
+  const { running, at } = applier.mailState();
+  if (enabled && !running && Date.now() - (at ?? 0) > everyHours * HOUR) {
+    void applier.checkMail().then((m) => console.log(m.error ? `Email check stopped: ${m.error}` : `Email check finished: ${m.looked} new email${m.looked === 1 ? "" : "s"}, ${m.changed.length} status${m.changed.length === 1 ? "" : "es"} changed`));
+  }
+}, 10 * 60_000).unref();
+
 // The first check waits for you to press the button; after that they run on schedule.
 setInterval(() => {
   const last = store.lastFinished(false);

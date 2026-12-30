@@ -49,6 +49,12 @@ CREATE TABLE IF NOT EXISTS accounts (host TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS older_accounts (host TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS etags (url TEXT PRIMARY KEY, etag TEXT NOT NULL, prefs TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY, started_at INTEGER NOT NULL, finished_at INTEGER, boards INTEGER NOT NULL, summary TEXT);
+CREATE TABLE IF NOT EXISTS follow_ups (
+  job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+  key TEXT NOT NULL, kind TEXT NOT NULL, subject TEXT NOT NULL, sender TEXT NOT NULL, received_at INTEGER NOT NULL, seen_at INTEGER NOT NULL,
+  PRIMARY KEY (job_id, key)
+);
+CREATE TABLE IF NOT EXISTS mail_checks (id INTEGER PRIMARY KEY, finished_at INTEGER NOT NULL, summary TEXT NOT NULL);
 `;
 
 /** Columns added after the first version; older databases get them when opened. */
@@ -294,11 +300,26 @@ export class Store {
   setStage(jobId: number, stage: Stage, now: number): boolean {
     return this.db.prepare("UPDATE applications SET stage = ?, stage_at = ? WHERE job_id = ? AND state = 'submitted'").run(stage, now, jobId).changes > 0;
   }
-  applications(): (Application & { jobId: number; title: string; company: string; type: JobType | null; postedAt: number | null; updatedAt: number; submittedAt: number | null; stage: Stage; stageAt: number | null; papers: string[] })[] {
-    return (this.db.prepare(`SELECT a.*, j.title, j.company, j.type, ${POSTED} AS posted, (SELECT json_group_array(d.kind) FROM documents d WHERE d.job_id = a.job_id) AS papers FROM applications a JOIN jobs j ON j.id = a.job_id ORDER BY a.updated_at DESC`).all() as Row[]).map((r) => ({
+  applications(): (Application & { jobId: number; title: string; company: string; type: JobType | null; postedAt: number | null; updatedAt: number; submittedAt: number | null; stage: Stage; stageAt: number | null; papers: string[]; lastEmail: { kind: string; subject: string; at: number } | null })[] {
+    const lastEmail = "(SELECT json_object('kind', f.kind, 'subject', f.subject, 'at', f.received_at) FROM follow_ups f WHERE f.job_id = a.job_id AND f.kind NOT IN ('other') ORDER BY f.received_at DESC LIMIT 1)";
+    return (this.db.prepare(`SELECT a.*, j.title, j.company, j.type, ${POSTED} AS posted, (SELECT json_group_array(d.kind) FROM documents d WHERE d.job_id = a.job_id) AS papers, ${lastEmail} AS last_email FROM applications a JOIN jobs j ON j.id = a.job_id ORDER BY a.updated_at DESC`).all() as Row[]).map((r) => ({
       jobId: r.job_id as number, title: r.title as string, company: r.company as string, type: r.type as JobType | null, state: r.state as ApplicationState, url: r.url as string,
       needs: JSON.parse(r.needs as string) as Need[], note: r.note as string, postedAt: r.posted as number | null, updatedAt: r.updated_at as number, submittedAt: r.submitted_at as number | null,
-      stage: (r.stage ?? "applied") as Stage, stageAt: r.stage_at as number | null, papers: list(r.papers) }));
+      stage: (r.stage ?? "applied") as Stage, stageAt: r.stage_at as number | null, papers: list(r.papers),
+      lastEmail: r.last_email ? JSON.parse(r.last_email as string) as { kind: string; subject: string; at: number } : null }));
+  }
+
+  /** Whether this email was already read for this application, so it never counts twice. */
+  followUpSeen(jobId: number, key: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM follow_ups WHERE job_id = ? AND key = ?").get(jobId, key);
+  }
+  saveFollowUp(jobId: number, m: { key: string; kind: string; subject: string; from: string; at: number }, now: number): void {
+    this.db.prepare("INSERT OR IGNORE INTO follow_ups (job_id, key, kind, subject, sender, received_at, seen_at) VALUES (?, ?, ?, ?, ?, ?, ?)").run(jobId, m.key, m.kind, m.subject.slice(0, 300), m.from.slice(0, 300), m.at, now);
+  }
+  finishMailCheck(now: number, summary: unknown): void { this.db.prepare("INSERT INTO mail_checks (finished_at, summary) VALUES (?, ?)").run(now, JSON.stringify(summary)); }
+  lastMailCheck(): { at: number; summary: unknown } | null {
+    const r = this.db.prepare("SELECT finished_at, summary FROM mail_checks ORDER BY finished_at DESC LIMIT 1").get() as Row | undefined;
+    return r ? { at: r.finished_at as number, summary: JSON.parse(r.summary as string) } : null;
   }
 
   addBoards(boards: Board[]): void {

@@ -19,6 +19,7 @@ import type { Preferences } from "./preferences.ts";
 import { loadResume } from "./resume.ts";
 import { companyKey, titleKey } from "./text.ts";
 import { tooOld } from "./evaluate.ts";
+import { checkFollowUps, type FollowUp } from "./followups.ts";
 
 /** What the live view shows. */
 export interface Live {
@@ -76,6 +77,14 @@ const isGone = async (page: Page, said: unknown): Promise<boolean> => {
 /** An application form that has been opened and looked over, but not filled in. */
 interface Opened { page: Page; url: string; status: number; frame: Frame | null; /** The employer wants your own first draft. */ own: boolean; /** What the employer says about not using AI. */ noAi: string | null }
 
+/**
+ * On macOS, Playwright gives Chrome a stand-in keychain, so sign-ins made in normal Chrome (Connect Gmail) can't be
+ * read. The app's Chrome uses the real one, as normal Chrome does.
+ */
+const KEYCHAIN = process.platform === "darwin" ? { ignoreDefaultArgs: ["--use-mock-keychain"] } : {};
+
+export interface MailCheck { running: boolean; at: number | null; looked: number; changed: FollowUp[]; error: string | null }
+
 export interface ApplierOptions {
   store: Store; documents: Documents; ask: AskClaude; plan: PlanUsage; dataDir: string; prefs: () => Preferences;
   /** Where to look for a transcript you've saved. */
@@ -109,7 +118,13 @@ export function createApplier(o: ApplierOptions) {
   /** While you're signing in to Gmail in the app's Chrome, nothing else can use it. */
   let mailOpen = false;
 
+  /** While Gmail is read with no form window open, a hidden Chrome holds the profile, and the form window waits for it. */
+  let reading: Promise<unknown> | null = null;
+  const last = o.store.lastMailCheck();
+  const mail: MailCheck = { running: false, at: last?.at ?? null, looked: 0, changed: [], error: null, ...(last?.summary as Partial<MailCheck> | undefined), ...(last ? { at: last.at } : {}) };
+
   const browser = async (): Promise<BrowserContext> => {
+    while (reading) await reading.catch(() => {});
     if (mailOpen) {
       live.step = "Waiting for you to sign in to Gmail and close that window";
       while (mailOpen && !stopper.signal.aborted) await sleep(500);
@@ -117,7 +132,7 @@ export function createApplier(o: ApplierOptions) {
     }
     if (context) return context;
     // A separate Chrome profile that belongs to this app, so your everyday one is never touched.
-    context = await (o.launch?.() ?? chromium.launchPersistentContext(`${o.dataDir}/browser-profile`, { channel: "chrome", headless: false, viewport: null, chromiumSandbox: true, args: ["--window-size=1100,900"] }));
+    context = await (o.launch?.() ?? chromium.launchPersistentContext(`${o.dataDir}/browser-profile`, { channel: "chrome", headless: false, viewport: null, chromiumSandbox: true, args: ["--window-size=1100,900"], ...KEYCHAIN }));
     if (!o.launch) await besideTheApp(context).catch(() => {});
     if (!o.launch) context.setDefaultTimeout(8000);
     context.on("close", () => { context = null; ahead = null; tabs.clear(); if (live.running) { live.note = "The Chrome window was closed, so I stopped."; stopper.abort(); } });
@@ -894,7 +909,47 @@ export function createApplier(o: ApplierOptions) {
       begin(false);
     },
     stop() { stopper.abort(); wanted.length = 0; makeRoom = false; },
-    state: () => ({ live, plan: o.plan, account: { email: loadResume(`${o.dataDir}/master-resume.json`).contact.email ?? "", password: password.saved, mailOpen }, details: loadDetails(detailsPath), applications: o.store.applications().map((a) => ({ ...a, open: tabs.has(a.jobId), pictured: existsSync(`${o.dataDir}/documents/${a.jobId}-form.png`), answered: existsSync(`${o.dataDir}/documents/${a.jobId}-fields.json`), old: tooOld(a.type, a.postedAt, o.prefs(), Date.now()) })), remaining: o.store.jobsToApply(password.saved).length }),
+    /**
+     * Reads Gmail for what employers sent after you applied, and moves statuses along. It uses the form window when it's
+     * open, in a tab behind the one showing, and otherwise a hidden Chrome that closes when it's done.
+     */
+    async checkMail(dryRun = false): Promise<MailCheck> {
+      if (mail.running) return mail;
+      if (mailOpen) return { ...mail, error: "The Gmail sign-in window is open. Close it, then try again" };
+      Object.assign(mail, { running: true, error: null });
+      const work = (async () => {
+        let own: BrowserContext | null = null;
+        let tab: Page | null = null;
+        try {
+          if (context) tab = await tabBehind(context);
+          else {
+            own = await (o.launch?.() ?? chromium.launchPersistentContext(`${o.dataDir}/browser-profile`, { channel: "chrome", headless: true, chromiumSandbox: true, ...KEYCHAIN }));
+            tab = own.pages()[0] ?? (await own.newPage());
+            // Gmail turns away a browser that calls itself headless.
+            const cdp = await own.newCDPSession(tab);
+            const { userAgent } = await cdp.send("Browser.getVersion");
+            await cdp.send("Network.setUserAgentOverride", { userAgent: userAgent.replace("HeadlessChrome", "Chrome") });
+          }
+          const { prefs } = o;
+          const got = await checkFollowUps({ store: o.store, ask: o.ask, model: prefs().claude.model, settings: prefs().followUps, tab, dryRun, log: (line) => console.log(`Email: ${line}`) });
+          const now = Date.now();
+          Object.assign(mail, { at: now, looked: got.looked, changed: got.changed, error: got.signedOut ? "Gmail isn't signed in to the app's Chrome. Press Connect Gmail in the Apply tab" : null });
+          if (!dryRun) o.store.finishMailCheck(now, { looked: got.looked, changed: got.changed, error: mail.error });
+        } catch (err) {
+          mail.error = (err as Error).message.split("\n")[0]!;
+        } finally {
+          if (own) await own.close().catch(() => {});
+          else await tab?.close().catch(() => {});
+          mail.running = false;
+        }
+      })();
+      reading = context ? null : work;
+      await work;
+      reading = null;
+      return mail;
+    },
+    mailState: (): MailCheck => mail,
+    state: () => ({ live, plan: o.plan, mail, mailOn: o.prefs().followUps.enabled, account: { email: loadResume(`${o.dataDir}/master-resume.json`).contact.email ?? "", password: password.saved, mailOpen }, details: loadDetails(detailsPath), applications: o.store.applications().map((a) => ({ ...a, open: tabs.has(a.jobId), pictured: existsSync(`${o.dataDir}/documents/${a.jobId}-form.png`), answered: existsSync(`${o.dataDir}/documents/${a.jobId}-fields.json`), old: tooOld(a.type, a.postedAt, o.prefs(), Date.now()) })), remaining: o.store.jobsToApply(password.saved).length }),
     saveDetails: (given: Record<string, unknown>) => saveDetails(detailsPath, given),
     /** What went into the form, in its order, for finishing it by hand somewhere else. */
     async answers(jobId: number): Promise<{ fields: Live["fields"] } | null> {

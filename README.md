@@ -16,7 +16,7 @@ Finds internships and new grad jobs that fit you, writes a tailored resume and c
 - [Node.js](https://nodejs.org) 24 or newer
 - Google Chrome
 - An LLM for the writing. See [Tailoring and backup](#tailoring-and-backup).
-- A Gmail account, only if you want it to handle Workday's verification emails
+- A Gmail account, only if you want it to handle Workday's verification emails or read employers' replies
 
 ## Set it up
 
@@ -133,7 +133,7 @@ Open http://127.0.0.1:4310. Keep the terminal window open while you use it, and 
 6. Press **Start applying** to go through the jobs, best first. **Applications to do each time** sets how many each press does, and blank means all of them. One that can't be prepared doesn't count. To do just one, open it and press **Apply to this one**. A popup shows the resume, cover letter and answers as they're written. Closing it doesn't stop the work, and **Watch** brings it back. Tick **Tell me when the whole batch is filled in** to get a notification at the end. The page has to stay open for that. To save time, the next job's form is opened and its resume and cover letter are written while the current form is being filled in. Workday jobs wait their turn, because their forms are behind a sign-in.
 7. For each application, read **Needs you**, press **Show the form**, finish what's left, check the rest, and press Submit in Chrome.
 8. Once the employer's page confirms it, the application moves to the **Applied** tab by itself. If it doesn't, press **I submitted it**.
-9. In **Applied**, set each one's status as you hear back: assessment, interview, offer, accepted, rejected or withdrawn. **Undo** moves one back if it wasn't really submitted.
+9. In **Applied**, set each one's status as you hear back: assessment, interview, offer, accepted, rejected or withdrawn. **Undo** moves one back if it wasn't really submitted. With **Connect Gmail** done, the app can also read employers' replies and set these for you. See [Replies from employers](#replies-from-employers).
 
 If a form has been closed, **Open and fill again** brings it back from your saved answers.
 
@@ -164,16 +164,32 @@ Each Workday employer needs its own account. The app creates it with your saved 
 
 Workday saves each page as a draft. If a page has a question only you can answer, finish it and press **Save and Continue**, and the app picks up from the next page. It stops at Review.
 
+### Replies from employers
+
+The app can read Gmail for what each company sent after you applied, and update the status in **Applied**: an assessment, an interview, an offer or a rejection. Turn it on in `config/preferences.json`:
+
+```json
+"followUps": { "enabled": true, "everyHours": 24, "lookBackDays": 90 }
+```
+
+- **How mail is matched:** by the company's name only, as whole words in the sender, subject or text, and only mail that arrived after you submitted. "Acme Robotics, Inc." is searched as "Acme Robotics". One Gmail search is made per company, and your sent mail and chats are left out.
+- **How it's read:** the LLM sorts each matching email (rejection, assessment, interview, offer, a receipt, or unrelated, such as a newsletter that mentions the company). Without the LLM, it goes by the email's wording.
+- **What it changes:** statuses only move forward (applied, assessment, interview, offer), and a rejection closes an open one. Offers, acceptances, withdrawals and rejections are never changed. Each email counts once. Under each status, the app shows the email that set it.
+- **When:** every `everyHours` hours while `npm start` is running, and whenever you press **Check email now** in **Applied**. Applications older than `lookBackDays` days aren't searched. With the form window open it uses a tab behind the one showing; otherwise it uses a hidden Chrome that closes when it's done.
+
+The status it sets is a best guess from one email. Check it when it matters.
+
 ## Tailoring and backup
 
 This part needs an LLM. This implementation works with Claude, through [Claude Code](https://code.claude.com/docs) installed and signed in on your PC, so that the `claude` command works in a terminal. Finding and filtering jobs works without it, but scoring and applying don't.
 
-It is used for four things:
+It is used for five things:
 
 - **Scoring** each job against your resume.
 - **Tailoring** the resume and cover letter. It can only select, reorder and reword what's in `data/master-resume.json`. A reworded line that adds a number, tool or claim is replaced with your original.
 - **Open questions** that the built-in rules can't answer. A drafted answer with facts that aren't yours is thrown out and left for you.
 - **Backup** when a form is unclear. If a question has no readable label, or no option matches your answer, it is shown the text around that box and says what it asks for. The app still does the clicking, and lists these so you can check them.
+- **Sorting employers' replies**, when `followUps` is on: rejection, assessment, interview, offer or unrelated.
 
 The app clicks and types by fixed rules. The LLM never controls the browser.
 
@@ -186,7 +202,7 @@ In `config/preferences.json`, the `claude` section sets the models and how many 
 - Everything about you stays in `data/` on your PC, which git ignores. So are PDFs, Word files and `.env` files.
 - The LLM gets the job posting, your resume without your contact details, your sample cover letter, and the form questions it helps with. It also gets your answers under **Your details**, except your address and the personal questions.
 - Your Workday password is encrypted by Windows for your login. It is only typed into employers' Workday sign-in and password reset pages.
-- In Gmail, the app only opens Workday's verification and password reset emails, and only follows links to that employer's own Workday site.
+- In Gmail, the app only opens Workday's verification and password reset emails, and only follows links to that employer's own Workday site. With `followUps` turned on, it also searches for the companies you applied to, and opens the emails that name one. Those emails go to the LLM to be sorted, and only the subject, sender and what it decided are saved.
 - It uses its own Chrome profile, not your everyday one. Never share the `data/` folder: that profile stays signed in to your Gmail.
 
 ## Where the jobs come from

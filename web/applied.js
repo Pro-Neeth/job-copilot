@@ -9,6 +9,8 @@ let timer;
 let visible = false;
 let last = "";
 let sent = [];
+let mail = null;
+let mailOn = false;
 let only = "";
 
 export function showApplied(on) {
@@ -34,7 +36,8 @@ function row(a) {
   return el("tr", { className: STAGES[a.stage][1] },
     el("td", {}, el("strong", { textContent: a.title }), el("span", { className: "meta", textContent: a.company })),
     el("td", { className: "when", title: new Date(a.submittedAt).toLocaleString(), textContent: day(a.submittedAt) }),
-    el("td", {}, status, a.stageAt ? el("div", { className: "muted small", textContent: `since ${day(a.stageAt)}` }) : null),
+    el("td", {}, status, a.stageAt ? el("div", { className: "muted small", textContent: `since ${day(a.stageAt)}` }) : null,
+      a.lastEmail ? el("div", { className: "muted small", title: a.lastEmail.subject, textContent: `Email ${day(a.lastEmail.at)}: ${a.lastEmail.subject.length > 48 ? `${a.lastEmail.subject.slice(0, 47)}…` : a.lastEmail.subject}` }) : null),
     el("td", {}, el("div", { className: "links" },
       a.papers.includes("resume") ? link(`/documents/${a.jobId}/resume.pdf`, "Resume") : null,
       a.papers.includes("letter") ? link(`/documents/${a.jobId}/letter.pdf`, "Cover letter") : null,
@@ -53,6 +56,7 @@ function render() {
   const shown = sent.filter((a) => !only || a.stage === only).sort((a, b) => b.submittedAt - a.submittedAt);
   $("#applied").replaceChildren(
     el("div", { className: "applied-top" }, el("h2", { textContent: `Applied to ${number(sent.length)} job${sent.length === 1 ? "" : "s"}` }), sent.length ? pick : null, el("p", { id: "applied-said", className: "error", role: "status" })),
+    sent.length ? mailLine() : null,
     sent.length
       ? el("table", { className: "applied" },
           el("thead", {}, el("tr", {}, ...["Job", "Applied", "Status", "What you sent", ""].map((textContent) => el("th", { scope: "col", textContent })))),
@@ -60,17 +64,35 @@ function render() {
       : el("p", { className: "muted", textContent: "Nothing here yet. When you submit an application, it moves here from the Apply tab." }));
 }
 
+/** The "Check email now" button, and how the last check went. */
+function mailLine() {
+  const when = (t) => new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const said = !mail ? "" : mail.running ? "Reading Gmail for replies from these companies…"
+    : mail.error ? `Last email check didn't finish: ${mail.error}`
+    : mail.at ? `Email checked ${when(mail.at)}: ${mail.changed.length ? mail.changed.map((c) => `${c.company} → ${STAGES[c.stage][0]}`).join(", ") : "no status changes"}.${mailOn ? " Checks again every day while the app is open." : ""}`
+    : mailOn ? "Email is checked once a day while the app is open." : "";
+  const check = async () => {
+    try { await api("/api/applications/check-mail", {}); } catch (err) { say(err.message); }
+    await tick(true);
+  };
+  return el("div", { className: "mail-line" },
+    el("button", { type: "button", disabled: !!mail?.running, textContent: mail?.running ? "Checking email…" : "Check email now", title: "Reads Gmail for replies from the companies you applied to, and updates their status", onclick: check }),
+    " ", el("span", { className: mail?.error ? "error" : "muted", textContent: said }));
+}
+
 async function tick(now = false) {
   clearTimeout(timer);
   try {
-    const { applications } = await api("/api/apply");
+    const { applications, mail: m, mailOn: on } = await api("/api/apply");
+    mailOn = on;
     const next = applications.filter((a) => a.state === "submitted");
     // Redrawing would close a status menu that's open, so it waits until you've picked.
     const choosing = document.hasFocus() && document.activeElement?.tagName === "SELECT" && $("#applied").contains(document.activeElement);
-    const key = JSON.stringify(next);
+    const key = JSON.stringify([next, m]);
     if (now || (key !== last && !choosing)) {
       last = key;
       sent = next;
+      mail = m;
       render();
       $('[data-view="applied"] span').textContent = number(sent.length);
     }

@@ -69,5 +69,6 @@
   "claude": { "model": "claude-haiku-5-5", "effort": "low", "jobsPerCall": 8, "maxJobsPerDay": 4000,
     "documentModel": "claude-opus-5-6", "documentEffort": "medium", "pauseAtPercent": 85 },
   "apply": { "maxOpenForms": 20, "agreeToRequired": true },
-  "schedule": { "listsEveryHours": 3, "boardsEveryHours": 24 }
+  "schedule": { "listsEveryHours": 3, "boardsEveryHours": 24 },
+  "followUps": { "enabled": false, "everyHours": 24, "lookBackDays": 90 }
 }

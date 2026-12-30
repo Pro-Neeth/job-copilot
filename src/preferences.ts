@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { companyKey } from "./text.ts";
 import type { ClaudeSettings } from "./score.ts";
+import type { FollowUpSettings } from "./followups.ts";
 
 interface TrackConfig { id: string; label: string; points: number; titles: string[] }
 
@@ -22,6 +23,8 @@ interface PreferencesFile {
   claude: ClaudeSettings;
   apply: { maxOpenForms: number; agreeToRequired: boolean };
   schedule: { listsEveryHours: number; boardsEveryHours: number };
+  /** Reading Gmail for employers' replies. Off unless set; older files don't have it. */
+  followUps?: Partial<FollowUpSettings>;
 }
 
 export interface Preferences {
@@ -42,6 +45,7 @@ export interface Preferences {
   apply: { maxOpenForms: number; agreeToRequired: boolean };
   skillNames: string[];
   schedule: { listsEveryHours: number; boardsEveryHours: number };
+  followUps: FollowUpSettings;
 }
 
 /**
@@ -78,6 +82,7 @@ export function parsePreferences(json: string): Preferences {
     apply: f.apply,
     skillNames: f.skills,
     schedule: f.schedule,
+    followUps: { enabled: f.followUps?.enabled ?? false, everyHours: f.followUps?.everyHours ?? 24, lookBackDays: f.followUps?.lookBackDays ?? 90 },
   };
 }
 
