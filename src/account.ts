@@ -81,12 +81,28 @@ export function newWords(now: string, before: string): string {
   return now.split(/[.!?\n]+/).filter((s) => bare(s) && !standing.includes(bare(s))).join(". ");
 }
 
+/** "Sign In" at the top of the page. It's only there while you're signed out. */
+const signInButton = (page: Page) => page.locator('[data-automation-id="utilityButtonSignIn"]:visible, button:visible, a:visible, [role="button"]:visible').filter({ hasText: /^\s*sign in\s*$/i }).first();
+/** Whether an application is open without an account. The button can show for a moment before Workday works out who you are, so it has to stay. */
+export async function isGuest(page: Page): Promise<boolean> {
+  for (let i = 0; i < 4; i++) { if (!(await signInButton(page).count().catch(() => 0))) return false; await sleep(400); }
+  return true;
+}
+/** From an application that's open without an account, goes to the sign-in form. False when it isn't one, or the form doesn't come up. */
+export async function openSignIn(page: Page): Promise<boolean> {
+  if (!(await isGuest(page))) return false;
+  await signInButton(page).click({ timeout: 3000 }).catch(() => {});
+  return page.locator('[data-automation-id="SignInWithEmailButton"]:visible, [data-automation-id="createAccountSubmitButton"]:visible, [data-automation-id="signInSubmitButton"]:visible').first().waitFor({ timeout: 15_000 }).then(() => true, () => false);
+}
+/** Once you're in, the top of the page shows your email. Signing in from there can end on a page that isn't the application. */
+const showsYou = (page: Page, email: string): Promise<boolean> => page.locator("button:visible, a:visible").filter({ hasText: email }).first().count().then((n) => n > 0, () => false);
+
 type Outcome = { kind: "in" | "verify" | "exists" | "form" | "captcha" } | { kind: "error"; why: string };
-async function outcome(page: Page, was: "new" | "in", before: string, heard: (what: string) => void): Promise<Outcome> {
+async function outcome(page: Page, was: "new" | "in", email: string, before: string, heard: (what: string) => void): Promise<Outcome> {
   for (let t = 0; t < 20_000; t += 300) {
     await sleep(300);
     const now = await stepNow(page).catch(() => null);
-    if (now && now.kind !== "signin" && now.kind !== "loading") return { kind: "in" };
+    if (now && now.kind !== "signin" && (now.kind !== "loading" || (await showsYou(page, email)))) return { kind: "in" };
     const box = await page.locator(CAPTCHA).first().boundingBox({ timeout: 200 }).catch(() => null);
     if (box && box.width > 150 && box.height > 150) return { kind: "captcha" };
     const said = (await page.locator('[data-automation-id="errorMessage"]:visible, [data-automation-id="inputAlert"]:visible, [role="alert"]:visible').allInnerTexts().catch(() => [])).join(" ").replace(/\s+/g, " ").trim();
@@ -165,6 +181,12 @@ export async function signIn(page: Page, o: SignInOptions): Promise<string | nul
   let verified = false;
   let renewed = false;
   let retyped = false;
+  /** Opens the application again. True when you're signed in there. Otherwise it's left at the sign-in form. */
+  const reopen = async (): Promise<boolean> => {
+    await page.goto(o.url, { waitUntil: "domcontentloaded", timeout: 30_000 });
+    const now = await stepOf(page);
+    return now.kind !== "signin" && now.kind !== "loading" && !(await openSignIn(page));
+  };
   for (;;) {
     // One try each, so a wrong password can't lock your account.
     if (tries[mode]++) return "Workday asked for the same thing twice, so I stopped";
@@ -192,19 +214,14 @@ export async function signIn(page: Page, o: SignInOptions): Promise<string | nul
     page.on("response", listen);
     o.heard(mode === "new" ? "Pressing Create Account" : "Pressing Sign In");
     const before = await content(page);
-    const got = await press(page, submit).then(() => outcome(page, mode, before, (what) => { if (what !== last) o.heard(last = what); })).finally(() => page.off("response", listen));
+    const got = await press(page, submit).then(() => outcome(page, mode, o.email, before, (what) => { if (what !== last) o.heard(last = what); })).finally(() => page.off("response", listen));
     o.heard(`Took that as: ${got.kind}`);
     if (got.kind === "in") return null;
     if (got.kind === "captcha") return "Workday wants proof that you're a person. Do that part yourself";
     // An empty box isn't a refusal: nothing was sent, so it is typed once more.
     if (got.kind === "error" && !retyped && /please enter (?:a valid email|your password)/i.test(got.why)) { retyped = true; tries[mode] = 0; continue; }
     if (got.kind === "error" && mode === "in" && /password|locked/i.test(got.why)) {
-      const again = async (): Promise<boolean> => {
-        await page.goto(o.url, { waitUntil: "domcontentloaded", timeout: 30_000 });
-        tries.in = 0;
-        const now = await stepOf(page);
-        return now.kind !== "signin" && now.kind !== "loading";
-      };
+      const again = (): Promise<boolean> => { tries.in = 0; return reopen(); };
       // Workday also says "wrong password" when the account only needs its email verified, so a waiting email is used first.
       if (!verified && !o.settled) {
         verified = true;
@@ -234,9 +251,7 @@ export async function signIn(page: Page, o: SignInOptions): Promise<string | nul
       const why = await o.verify(since);
       o.heard(why ?? "Opened the link in the verification email");
       if (why) return why;
-      await page.goto(o.url, { waitUntil: "domcontentloaded", timeout: 30_000 });
-      const now = await stepOf(page);
-      if (now.kind !== "signin" && now.kind !== "loading") return null;
+      if (await reopen()) return null;
       tries.in = 0;
     }
     mode = "in";

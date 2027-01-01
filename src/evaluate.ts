@@ -42,9 +42,13 @@ export function jobType(facts: JobFacts): JobType {
   return facts.typeHint ?? "entry";
 }
 
-/** Internships are only kept for so long after they're posted. One without a date can't be shown to be recent enough. */
-export const tooOld = (type: JobType | null, postedAt: number | null, prefs: Preferences, now: number): boolean =>
-  type === "internship" && prefs.internshipDays !== null && (postedAt === null || now - postedAt > prefs.internshipDays * DAY);
+/** How many days after it's posted a job is kept. Internships have a limit of their own. */
+const keptFor = (type: JobType | null, prefs: Preferences): number | null => (type === "internship" ? prefs.internshipDays : prefs.fullTimeDays);
+/** Jobs are only kept for so long after they're posted. One without a date can't be shown to be recent enough. */
+export const tooOld = (type: JobType | null, postedAt: number | null, prefs: Preferences, now: number): boolean => {
+  const days = keptFor(type, prefs);
+  return days !== null && (postedAt === null || now - postedAt > days * DAY);
+};
 
 /** Checks a job against the preferences: does it qualify, what to know, and how to rank it. */
 export function evaluate(facts: JobFacts, prefs: Preferences, now = new Date()): Evaluation {
@@ -59,7 +63,10 @@ export function evaluate(facts: JobFacts, prefs: Preferences, now = new Date()):
   if ("rejected" in match) problems.push(match.rejected);
   if (prefs.blocked.has(companyKey(facts.company))) problems.push("Company on your skip list");
   if (track.id !== "ml" && prefs.construction.test(facts.company)) problems.push("Building or construction firm");
-  if (tooOld(type, facts.postedAt, prefs, Number(now))) problems.push(facts.postedAt === null ? "Internship with no posting date" : `Internship posted more than ${prefs.internshipDays} days ago`);
+  if (tooOld(type, facts.postedAt, prefs, Number(now))) {
+    const what = type === "internship" ? "Internship" : "Job";
+    problems.push(facts.postedAt === null ? `${what} with no posting date` : `${what} posted more than ${keptFor(type, prefs)} days ago`);
+  }
   const inUS = jobInUS(facts.locations);
   if (inUS === false) problems.push("Outside the US");
   if (inUS === null && !facts.locations.some((l) => /remote/i.test(l))) checks.push("Location isn't clear");

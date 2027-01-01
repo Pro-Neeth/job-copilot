@@ -92,12 +92,13 @@ Edit `config/preferences.json`. It comes set up for machine learning, hardware a
 | `graduation` | Your graduation month, like `2027-05` |
 | `maxYearsExperience` | Skips jobs that ask for more than this |
 | `internshipsPostedWithinDays` | Skips internships posted longer ago than this, or with no date. Delete the line for no limit |
+| `fullTimePostedWithinDays` | The same for every other job |
 | `tracks` | The kinds of jobs you want. `titles` are the words to look for, and more `points` ranks a track higher |
 | `excludeTitles`, `seniorTitles` | Titles to skip |
 | `lowerRankTitles` | Titles to keep but rank lower |
 | `skills` | Raises jobs that mention these |
 | `favoriteCompanies`, `blockedCompanies` | Companies to raise or skip |
-| `apply.maxOpenForms` | How many filled-in forms wait for you at once |
+| `apply.maxOpenForms` | How many filled-in forms wait for you at once when **Applications to do each time** is blank |
 | `apply.agreeToRequired` | Set to `false` to tick required terms and sign yourself |
 | `schedule` | How often it checks for new jobs |
 
@@ -130,7 +131,7 @@ Open http://127.0.0.1:4310. Keep the terminal window open while you use it, and 
 3. **Score** judges each job against your resume, so the best matches come first. This step is optional.
 4. Open the **Apply** tab and fill in **Your details**. Some answers are already filled in, such as "No" for a criminal record and for non-competes, so check every one.
 5. For Workday jobs, save a password under **Workday account**, then press **Connect Gmail** and sign in once.
-6. Press **Start applying** to go through the jobs, best first. **Applications to do each time** sets how many each press does, and blank means all of them. One that can't be prepared doesn't count. To do just one, open it and press **Apply to this one**. A popup shows the resume, cover letter and answers as they're written. Closing it doesn't stop the work, and **Watch** brings it back. Tick **Tell me when the whole batch is filled in** to get a notification at the end. Tick **Tell me when one is stuck or waiting for me** to get one when an application needs you, such as a sign-in or a question only you can answer, when one couldn't be prepared, or when the whole run is held up. The page has to stay open for both. To save time, the next job's form is opened and its resume and cover letter are written while the current form is being filled in. Workday jobs wait their turn, because their forms are behind a sign-in.
+6. Press **Start applying** to go through the jobs, best first. **Applications to do each time** sets how many each press does, and blank means all of them. With a number there, every form in the batch stays open for you, and it only waits if this PC runs low on memory. One that can't be prepared doesn't count. To do just one, open it and press **Apply to this one**. A popup shows the resume, cover letter and answers as they're written. Closing it doesn't stop the work, and **Watch** brings it back. Tick **Tell me when the whole batch is filled in** to get a notification at the end. Tick **Tell me when one is stuck or waiting for me** to get one when an application needs you, such as a sign-in or a question only you can answer, when one couldn't be prepared, or when the whole run is held up. The page has to stay open for both. To save time, the next job's form is opened and its resume and cover letter are written while the current form is being filled in. Workday jobs wait their turn, because their forms are behind a sign-in.
 7. For each application, read **Needs you**, press **Show the form**, finish what's left, check the rest, and press Submit in Chrome.
 8. Once the employer's page confirms it, the application moves to the **Applied** tab by itself. If it doesn't, press **I submitted it**.
 9. In **Applied**, set each one's status as you hear back: assessment, interview, offer, accepted, rejected or withdrawn. **Undo** moves one back if it wasn't really submitted. With **Connect Gmail** done, the app can also read employers' replies and set these for you. See [Replies from employers](#replies-from-employers).
@@ -166,7 +167,9 @@ If another site turns the app's Chrome away, **Copy answers** works for that one
 
 ### Workday
 
-Each Workday employer needs its own account. The app creates it with your saved password, opens the verification email, and carries on. If you already have an account with a different password, it resets that password to the saved one and tells you.
+Each Workday employer needs its own account. The app creates it with your saved password, opens the verification email, and carries on. Some employers let you apply without one, but Workday then keeps nothing and a form left open too long is lost, so the app creates the account there too. If you already have an account with a different password, it resets that password to the saved one and tells you.
+
+Workday signs you out of a form that's left open for a while. The app notices, signs in again in the same tab and goes back to where the application was. It does that up to three times for each form. After that, press **Sign in again** when you're ready for it. If Workday then says you've already applied, and the form had been filled in with nothing left for you, it moves to the **Applied** tab.
 
 Workday saves each page as a draft. If a page has a question only you can answer, finish it and press **Save and Continue**, and the app picks up from the next page. It stops at Review.
 

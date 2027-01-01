@@ -6,8 +6,6 @@ let timer;
 let visible = false;
 let built = false;
 let lastList = "";
-/** Whether you've opened the Ignored drop-down, so it stays open when the list is redrawn. */
-let ignoredOpen = false;
 /** Filters for the list. Any mix can be on, and with none on everything shows. */
 const FILTERS = { full: "Full-time", intern: "Internships", needs: "Needs you" };
 const on = new Set();
@@ -192,20 +190,20 @@ function build(s) {
 
 function row(a) {
   const act = (path, body = {}) => () => api(path, body).then(tick, fail);
-  // One that failed and was then skipped may have none of these, or only some.
   const made = a.state !== "failed" && a.state !== "signin";
   const pdf = (kind, label) => el("a", { href: `/documents/${a.jobId}/${kind}.pdf`, target: "_blank", rel: "noopener", textContent: label });
   // Nothing is signed on a form that's set aside. That includes ones filled in before Lever's were.
   const note = a.byHand ? a.note.replace("Agreed to or signed for you", "Agree to or sign these yourself") : a.note;
-  return el("li", {}, el("strong", { textContent: a.title }), el("span", { className: "meta", textContent: `${a.company} · ${a.postedAt ? `posted ${day(a.postedAt)} (${ago(a.postedAt)})` : "posting date not given"}${a.state === "skipped" ? " · skipped" : ""}` }),
+  return el("li", {}, el("strong", { textContent: a.title }), el("span", { className: "meta", textContent: `${a.company} · ${a.postedAt ? `posted ${day(a.postedAt)} (${ago(a.postedAt)})` : "posting date not given"}` }),
     note ? el("p", { className: "muted", textContent: note }) : null,
     a.state === "ready" && a.needs.length ? el("div", {}, el("p", { className: "yours", textContent: `Needs you (${a.needs.length})` }), el("ul", {}, ...a.needs.map((n) => el("li", {}, n.label, el("span", { className: "muted", textContent: ` ${n.why}` }))))) : null,
     el("div", { className: "actions" },
       (a.state === "ready" || a.state === "signin") && a.open ? el("button", { type: "button", className: "primary", textContent: a.state === "signin" ? "Show the sign-in page" : "Show the form", onclick: act(`/api/applications/${a.jobId}/show`) }) : null,
-      a.answered && a.state !== "skipped" ? el("button", { type: "button", className: a.byHand && a.state === "ready" ? "primary" : "", textContent: "Copy answers", onclick: () => copyAnswers(a).catch(fail) }) : null,
+      a.state === "signin" && a.open ? el("button", { type: "button", textContent: "Sign in again", onclick: () => applyToJob(a).then(tick, fail) }) : null,
+      a.answered ? el("button", { type: "button", className: a.byHand && a.state === "ready" ? "primary" : "", textContent: "Copy answers", onclick: () => copyAnswers(a).catch(fail) }) : null,
       !a.open ? el("button", { type: "button", textContent: a.state === "failed" ? "Try again" : a.byHand ? "Get the answers again" : "Open and fill again", onclick: () => applyToJob(a).then(tick, fail) }) : null,
-      a.state !== "skipped" ? el("button", { type: "button", textContent: "I submitted it", onclick: act(`/api/applications/${a.jobId}/submitted`) }) : null,
-      a.state !== "skipped" ? el("button", { type: "button", textContent: "Skip", onclick: act(`/api/applications/${a.jobId}/skipped`) }) : null,
+      el("button", { type: "button", textContent: "I submitted it", onclick: act(`/api/applications/${a.jobId}/submitted`) }),
+      el("button", { type: "button", textContent: "Skip", onclick: act(`/api/applications/${a.jobId}/skipped`) }),
       made && a.pictured ? el("a", { href: `/documents/${a.jobId}/form.png`, target: "_blank", rel: "noopener", textContent: "Filled form" }) : null, made && a.papers.includes("resume") ? pdf("resume", "Resume") : null, made && a.papers.includes("letter") ? pdf("letter", "Cover letter") : null,
       el("a", { href: a.url, target: "_blank", rel: "noopener noreferrer", textContent: "Posting" })));
 }
@@ -232,24 +230,21 @@ async function tick() {
     const list = [...on].sort().join() + JSON.stringify(s.applications);
     if (list !== lastList) {
       lastList = list;
-      // Internships past the age you set are kept, but out of the way. One that's open in Chrome stays where it was.
-      const past = (a) => a.old && !a.open && a.state !== "skipped" && a.state !== "submitted";
-      const shown = s.applications.filter((a) => passes(a, on));
-      const waiting = s.applications.filter((a) => !past(a) && !["submitted", "skipped"].includes(a.state));
+      // Ones you skipped are left out, and so are jobs that are too old or have no posting date. One that's open in Chrome stays, and so does one you may have sent.
+      const listed = s.applications.filter((a) => a.state !== "skipped" && (!a.old || a.open || a.state === "submitted" || a.note.startsWith("Workday says you've already applied")));
+      const shown = listed.filter((a) => passes(a, on));
+      const waiting = listed.filter((a) => a.state !== "submitted");
       for (const b of document.querySelectorAll(".kinds button")) {
         b.setAttribute("aria-pressed", String(on.has(b.value)));
         // How many of this one there are, given the other kind of filter.
         const alone = new Set(b.value === "needs" ? [...on, "needs"] : [b.value, ...(on.has("needs") ? ["needs"] : [])]);
         b.querySelector("span").textContent = number(waiting.filter((a) => passes(a, alone)).length);
       }
-      // Ones you skipped, and internships that are too old or have no posting date.
-      const ignored = shown.filter((a) => past(a) || a.state === "skipped");
-      const group = (title, state, of = () => true, hint = "") => { const items = shown.filter((a) => a.state === state && !past(a) && of(a)); return items.length ? [el("h2", { textContent: `${title} (${items.length})` }), ...(hint ? [el("p", { className: "muted", textContent: hint })] : []), el("ul", { className: "applications" }, ...items.map(row))] : []; };
+      const group = (title, state, of = () => true, hint = "") => { const items = shown.filter((a) => a.state === state && of(a)); return items.length ? [el("h2", { textContent: `${title} (${items.length})` }), ...(hint ? [el("p", { className: "muted", textContent: hint })] : []), el("ul", { className: "applications" }, ...items.map(row))] : []; };
       const nothing = !shown.some((a) => waiting.includes(a)) && waiting.length ? [el("p", { className: "muted", textContent: "Nothing waiting for you matches these filters." })] : [];
       $("#applications").replaceChildren(...nothing, ...group("Sign in to carry on", "signin"), ...group("Ready for you to check and submit", "ready", (a) => !a.byHand),
-        ...group("Set aside to finish in your normal browser", "ready", (a) => a.byHand, "Lever turns the app's Chrome away when you press Submit, so its forms aren't filled in. Press Copy answers, open the form from there, and copy each one across."), ...group("Couldn't prepare", "failed"),
-        ...(ignored.length ? [el("details", { open: ignoredOpen, ontoggle: (e) => { ignoredOpen = e.currentTarget.open; } }, el("summary", { textContent: `Ignored (${ignored.length})` }), el("ul", { className: "applications" }, ...ignored.map(row)))] : []));
-      document.querySelector('[data-view="apply"] span').textContent = number(s.applications.filter((a) => a.state === "ready" && !past(a)).length);
+        ...group("Set aside to finish in your normal browser", "ready", (a) => a.byHand, "Lever turns the app's Chrome away when you press Submit, so its forms aren't filled in. Press Copy answers, open the form from there, and copy each one across."), ...group("Couldn't prepare", "failed"));
+      document.querySelector('[data-view="apply"] span').textContent = number(listed.filter((a) => a.state === "ready").length);
       document.querySelector('[data-view="applied"] span').textContent = number(s.applications.filter((a) => a.state === "submitted").length);
     }
   } catch (err) { if (built) fail(err); }

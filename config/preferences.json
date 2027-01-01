@@ -2,6 +2,7 @@
   "graduation": "2027-05",
   "maxYearsExperience": 1,
   "internshipsPostedWithinDays": 30,
+  "fullTimePostedWithinDays": 42,
   "tracks": [
     {
       "id": "ml",

@@ -8,7 +8,7 @@ import { asksPay, payAnswer, withPay } from "./pay.ts";
 import { addEntries, backToQuestions, closeLists, emptyUpload, entryAnswer, fillWidget, isSkills, isWorkday, OPTION, positions, relevantSkills, READ_WORKDAY, readRules, saveAndContinue, settle, stepNow, stepOf, workdayAllows, workdayApplyUrl, type Step } from "./workday.ts";
 import { askAnswers, asksApplied, asksNoAi, markFollowUps, asksOwnDraft, asksWhy, isAgreement, isPersonal, pickOption, refuses, ruleAnswer, saysMore, wrongStatus, type Plan, MAJOR } from "./answers.ts";
 import { startAnswer, startDate, enrolledIn, home, loadDetails, saveDetails, type Details } from "./applicant.ts";
-import { openForSignIn, openReset, openVerification, SavedPassword, signIn } from "./account.ts";
+import { isGuest, openForSignIn, openReset, openSignIn, openVerification, SavedPassword, signIn } from "./account.ts";
 import { fileKind, hideContact, holdsBoth, mayMatch, textAround, unclear, workOut, type Clue, type Stuck } from "./backup.ts";
 import { ClaudeUnavailable, partialTexts, type AskClaude, type PlanUsage } from "./claude.ts";
 import type { ApplyJob, Need, Store } from "./db.ts";
@@ -69,6 +69,10 @@ const RELEASE = `window.__hold && document.removeEventListener("submit", window.
 /** Less free memory than this, and filled forms are closed early. */
 const LOW_MEMORY = 2 * 1024 ** 3;
 
+/** How many times a form that Workday signed you out of is signed in to again by itself, so one left open for days doesn't go on forever. */
+const SIGN_INS = 3;
+const GUEST = "You're not signed in on this one, so Workday forgets it if it's left open. Submit it soon.";
+
 /** A choice in an open list. Lever's list of places isn't marked as one. */
 const CHOICE = `${OPTION}, .dropdown-location:visible`;
 
@@ -98,6 +102,8 @@ export interface ApplierOptions {
   launch?: () => Promise<BrowserContext>; pauseMs?: number;
   /** How long to wait for an email, for tests. */
   mailWaitMs?: number;
+  /** Free memory in bytes, for tests. */
+  freeMemory?: () => number;
 }
 
 export function createApplier(o: ApplierOptions) {
@@ -113,6 +119,11 @@ export function createApplier(o: ApplierOptions) {
   /** The jobs picked for this batch that aren't done yet. One you asked for by itself doesn't count toward it. */
   const picked = new Set<number>();
   const batchDone = (): boolean => live.batch !== null && live.batch.done >= live.batch.of;
+  /** How many forms can be open at once. A batch you set the size of stops by itself, so it isn't held to the usual number. */
+  const places = (): number => (live.batch ? Infinity : o.prefs().apply.maxOpenForms);
+  /** Whether memory is too low for another form. Without a list to go through, it only counts for forms past the usual number. */
+  const lowMemory = (): boolean => tabs.size >= (makeRoom ? 4 : o.prefs().apply.maxOpenForms) && (o.freeMemory ?? freemem)() < LOW_MEMORY;
+  const isFull = (): boolean => tabs.size >= places() || lowMemory();
   /** On while going through a list of jobs. Filled forms are then closed to make room, since opening one again refills it from the saved answers. */
   let makeRoom = false;
 
@@ -616,7 +627,7 @@ export function createApplier(o: ApplierOptions) {
   const getAhead = (current: ApplyJob): void => {
     const job = wanted[0] !== undefined ? o.store.applyJob(wanted[0]) : all && !(live.batch && live.batch.done + picked.size >= live.batch.of) ? bestLeft(current) : null;
     if (ahead && ahead.id !== job?.id) dropAhead();
-    const room = makeRoom || tabs.size + (tabs.has(current.id) ? 1 : 2) <= o.prefs().apply.maxOpenForms;
+    const room = makeRoom || tabs.size + (tabs.has(current.id) ? 1 : 2) <= places();
     if (ahead || !job || job.id === current.id || isWorkday(job.url) || !room || freemem() < LOW_MEMORY || !context || stopper.signal.aborted) return;
     const opened = tabBehind(context).then((page) => openForm(job, page));
     ahead = { id: job.id, opened };
@@ -680,6 +691,18 @@ export function createApplier(o: ApplierOptions) {
 
   /** Workday applications waiting for you on one of their pages, and what was agreed to before that. */
   const paused = new Map<number, { page: string; number: number; done: Done; /** Whether the employer's questions have been reached. */ asked: boolean }>();
+  /** What was agreed to on each open Workday form, and how often it has been signed in to again. */
+  const filled = new Map<number, { done: Done; signIns: number }>();
+
+  /**
+   * Whether Workday's "you've already applied" means the form filled in here was sent. It has to have reached Review with
+   * nothing left for you, and the page has to be about the same job and not a question that only mentions it.
+   */
+  const wasSent = (id: number, page: Page, at: Step): boolean => {
+    const a = o.store.applications().find((x) => x.jobId === id);
+    const job = a && new URL(a.url).pathname.replace(/\/apply(?:\/.*)?$/, "").split("/").at(-1);
+    return at.kind === "applied" && at.number === 0 && !!job && page.url().includes(job) && (a.state === "ready" || a.state === "signin") && !a.needs.length && existsSync(`${o.dataDir}/documents/${id}-form.png`);
+  };
 
   /** Fills a Workday application page by page. Stops for signing in, for anything only you can answer, and at Review. */
   const prepareWorkday = async (job: ApplyJob): Promise<void> => {
@@ -701,13 +724,16 @@ export function createApplier(o: ApplierOptions) {
       }
     }
     const done: Done = resumed ? before!.done : { agreed: [], guessed: [] };
+    filled.set(job.id, { done, signIns: resumed ? filled.get(job.id)?.signIns ?? 0 : 0 });
+    /** Whether the form is open without an account. Null until that's been looked at. */
+    let guest: boolean | null = null;
     const keep = async (state: "ready" | "signin", needs: Need[], note: string, step: string) => {
       if (await isGone(page, note)) throw new TabClosed();
       mkdirSync(`${o.dataDir}/documents`, { recursive: true });
       if (state === "ready") await page.screenshot({ path: `${o.dataDir}/documents/${job.id}-form.png`, fullPage: true }).catch(() => {});
-      o.store.saveApplication(job.id, { state, url, needs, note: [note, noteOf(done)].filter(Boolean).join(" ") }, Date.now());
+      o.store.saveApplication(job.id, { state, url, needs, note: [note, state === "ready" && guest ? GUEST : "", noteOf(done)].filter(Boolean).join(" ") }, Date.now());
       await record(page, job);
-      if (tabs.get(job.id) !== page) { tabs.set(job.id, page); page.on("close", () => { if (tabs.get(job.id) === page) { tabs.delete(job.id); paused.delete(job.id); } }); }
+      if (tabs.get(job.id) !== page) { tabs.set(job.id, page); page.on("close", () => { if (tabs.get(job.id) === page) { tabs.delete(job.id); paused.delete(job.id); filled.delete(job.id); } }); }
       live.step = step;
       await sleep(pause * 5);
     };
@@ -724,7 +750,10 @@ export function createApplier(o: ApplierOptions) {
       for (let i = 0; i < 18; i++) {
         const at = await stepOf(page);
         if (stopper.signal.aborted) throw new Error("Stopped");
-        if (at.kind === "signin") {
+        const inside = at.kind === "form" || at.kind === "review" || at.kind === "assessment";
+        // Some employers let you apply without an account. Workday then keeps nothing, and a form left open too long is lost, so the account comes first.
+        const unsigned = inside && guest === null && !signedIn && !resumed && password.saved && await openSignIn(page);
+        if (at.kind === "signin" || unsigned) {
           let why = "Save a Workday password in the app and I'll do this part for you.";
           const secret = signedIn ? null : await password.read();
           if (secret) {
@@ -733,7 +762,7 @@ export function createApplier(o: ApplierOptions) {
             const note = (what: string): void => { appendFileSync(`${o.dataDir}/workday-log.txt`, `${new Date().toLocaleString()} ${job.company}: ${hideContact(what, [loadResume(`${o.dataDir}/master-resume.json`).contact.email ?? "", secret])}\n`); };
             const failed = await signIn(page, {
               url, company: job.company, email: loadResume(`${o.dataDir}/master-resume.json`).contact.email ?? "", password: secret,
-              known: o.store.hasAccount(host), settled: o.store.hasSignIn(host), agree: o.prefs().apply.agreeToRequired,
+              known: o.store.hasAccount(host), settled: !unsigned && o.store.hasSignIn(host), agree: o.prefs().apply.agreeToRequired,
               created: () => o.store.addAccount(host), agreed: (what) => { done.agreed.push(what); }, say: (step) => { live.step = step; },
               heard: note,
               renew: async (since) => {
@@ -743,13 +772,23 @@ export function createApplier(o: ApplierOptions) {
               },
               verify: (since, waitMs = 180_000) => openVerification(page.context(), host, job.company, since, o.mailWaitMs ?? (o.pauseMs === undefined ? waitMs : 15_000), o.pauseMs === undefined ? 8000 : 300),
             }).catch((err: unknown) => (err instanceof Error ? err.message.split("\n")[0]! : "Signing in didn't work"));
+            // Signing in from the top of the page, or after being signed out, can end somewhere other than the application.
+            if (!failed && (unsigned || !/\/apply(?:\/|$)/.test(new URL(page.url()).pathname))) await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
             if (!failed) continue;
             why = `I couldn't sign in for you. ${failed.replace(/[.\s]+$/, "")}.`;
           }
-          paused.set(job.id, { page: at.name, number: 0, done, asked: askedAll });
+          paused.set(job.id, { page: unsigned ? "Sign in" : at.name, number: 0, done, asked: askedAll });
           return await keep("signin", [], `Sign in or create your ${job.company} account in the Chrome window, and I'll carry on once you're in. ${why}`, `Waiting for you to sign in to ${job.company}`);
         }
-        if (at.kind === "applied") { fail("Workday says you've already applied for this job"); await page.close(); return; }
+        if (at.kind === "applied") {
+          const sent = wasSent(job.id, page, at);
+          if (sent) o.store.markApplication(job.id, "submitted", Date.now());
+          else fail("Workday says you've already applied for this job. If you sent it, press I submitted it");
+          live.step = sent ? "Workday says you've already applied, so it's in the Applied tab" : "Workday says you've already applied";
+          tabs.delete(job.id);
+          await page.close();
+          return;
+        }
         if (at.kind === "sent") { o.store.markApplication(job.id, "submitted", Date.now()); return; }
         if (at.kind === "loading") {
           if (/^\s*security check\b|verify (?:that )?you(?:'re| are) (?:a )?human|unusual traffic|access denied/i.test((await page.locator("body").innerText().catch(() => "")).slice(0, 600))) {
@@ -765,7 +804,8 @@ export function createApplier(o: ApplierOptions) {
           await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
           continue;
         }
-        o.store.addSignIn(new URL(url).host);
+        if (inside) guest ??= await isGuest(page);
+        if (!guest) o.store.addSignIn(new URL(url).host);
         // An assessment is about you, so nothing on it is pressed or answered.
         if (at.kind === "assessment") return await pauseAt(at, [{ label: at.name, why: "This is an assessment, so take it yourself. Then press Save and Continue, and I'll carry on" }]);
         if (at.kind === "review" && !askedAll) {
@@ -807,15 +847,30 @@ export function createApplier(o: ApplierOptions) {
     }
   };
 
+  /** Workday signs you out of a form that's left open. It's signed in to again in the same tab, where its saved draft opens. */
+  const signedOut = (id: number): void => {
+    const a = o.store.applications().find((x) => x.jobId === id);
+    if (a?.state !== "ready") return;
+    const was = filled.get(id) ?? { done: { agreed: [], guessed: [] }, signIns: 0 };
+    paused.set(id, { page: "Sign in", number: 0, done: was.done, asked: paused.get(id)?.asked ?? true });
+    // After you press Stop, nothing starts by itself.
+    if (password.saved && was.signIns < SIGN_INS && !(stopper.signal.aborted && !live.running)) {
+      filled.set(id, { ...was, signIns: was.signIns + 1 });
+      wanted.push(id);
+      begin(false);
+    } else o.store.saveApplication(id, { state: "signin", url: a.url, needs: a.needs, note: `Workday signed you out because this was left open. Your answers are saved there. Press Sign in again, or sign in yourself in the Chrome window, and I'll carry on. ${noteOf(was.done)}`.trim() }, Date.now());
+  };
+
   /** Notices when you've submitted a form, from the page's own confirmation. */
   const watch = async () => {
     for (const [id, page] of tabs) {
       if (isWorkday(page.url())) {
         const at = await stepNow(page).catch(() => null);
         const stopped = paused.get(id);
-        if (at?.kind === "sent") { o.store.markApplication(id, "submitted", Date.now()); tabs.delete(id); paused.delete(id); }
+        if (at && (at.kind === "sent" || wasSent(id, page, at))) { o.store.markApplication(id, "submitted", Date.now()); tabs.delete(id); paused.delete(id); }
         // You've signed in or finished the page, so it carries on. Going back to change something doesn't count.
         else if (stopped && at && (at.kind === "form" || at.kind === "review") && at.number > stopped.number && at.name !== stopped.page && !wanted.includes(id)) { wanted.unshift(id); begin(false); }
+        else if (at?.kind === "signin" && stopped?.number !== 0 && !wanted.includes(id) && !(live.running && live.job?.id === id)) signedOut(id);
         continue;
       }
       const seen = (await Promise.all(page.frames().map((f) => f.evaluate(`({ form: !!document.querySelector("input[type=file]"), text: document.body.innerText.slice(0, 60000) })`).catch(() => null)))) as ({ form: boolean; text: string } | null)[];
@@ -862,12 +917,10 @@ export function createApplier(o: ApplierOptions) {
     while (!stopper.signal.aborted) {
       if (!wanted.length && !all) break;
       if (!wanted.length && batchDone()) { live.step = `Done: ${live.batch!.of === 1 ? "1 application is" : `${live.batch!.of} applications are`} ready for you`; break; }
-      const max = o.prefs().apply.maxOpenForms;
-      const full = tabs.size >= max || (makeRoom && tabs.size > 3 && freemem() < LOW_MEMORY);
-      if (full && !needsNoPlace()) {
+      if (isFull() && !needsNoPlace()) {
         if (makeRoom && await closeOldest()) continue;
-        live.step = `${tabs.size} forms are waiting for you. I'll continue when you submit or close one`;
-        await wait(() => (tabs.size < max && !(makeRoom && tabs.size > 3 && freemem() < LOW_MEMORY)) || needsNoPlace());
+        live.step = `${tabs.size} forms are waiting for you${tabs.size < places() ? " and this PC is low on memory" : ""}. I'll continue when you submit or close one`;
+        await wait(() => !isFull() || needsNoPlace());
         continue;
       }
       const id = wanted.shift();
@@ -935,7 +988,7 @@ export function createApplier(o: ApplierOptions) {
     },
     /** Starts going through the postings, as many as `count` or all of them, or adds one job to the front of the line. */
     start(jobId?: number, count: number | null = null): boolean {
-      if (jobId) wanted.push(jobId);
+      if (jobId) { wanted.push(jobId); const f = filled.get(jobId); if (f) f.signIns = 0; }
       else if (live.running && all) return false;
       begin(jobId === undefined, count);
       return true;

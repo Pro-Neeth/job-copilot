@@ -11,6 +11,8 @@ interface PreferencesFile {
   maxYearsExperience: number;
   /** Older internships are filtered out. Leave it out for no limit. */
   internshipsPostedWithinDays?: number;
+  /** The same for every other job. */
+  fullTimePostedWithinDays?: number;
   tracks: TrackConfig[];
   excludeTitles: string[];
   seniorTitles: string[];
@@ -33,6 +35,7 @@ export interface Preferences {
   graduation: Date;
   maxYears: number;
   internshipDays: number | null;
+  fullTimeDays: number | null;
   tracks: { id: string; label: string; points: number; pattern: RegExp }[];
   exclude: RegExp;
   senior: RegExp;
@@ -70,6 +73,7 @@ export function parsePreferences(json: string): Preferences {
     graduation,
     maxYears: f.maxYearsExperience,
     internshipDays: f.internshipsPostedWithinDays ?? null,
+    fullTimeDays: f.fullTimePostedWithinDays ?? null,
     tracks: f.tracks.map((t) => ({ id: t.id, label: t.label, points: t.points, pattern: phrases(t.titles) })),
     exclude: phrases(f.excludeTitles),
     senior: phrases(f.seniorTitles),
