@@ -79,7 +79,7 @@ You need at least 8 bullet points in total, and enough for more than a page work
 
 ### 3. Add a cover letter you wrote
 
-Save one as plain text in `data/cover-letter-sample.txt`. New letters copy its voice. Leave out your address and phone number, because the whole letter goes to the LLM. Tone, length and words to avoid are in `config/cover-letter.json`.
+Save one as plain text in `data/cover-letter-sample.txt`. New letters copy its voice. They explain one or two pieces of your work instead of listing your resume, and leave out most of its numbers. A sentence that repeats a resume bullet is rewritten. The rules for this are in `src/voice.ts`, and written answers follow them too. Leave out your address and phone number, because the whole letter goes to the LLM. Tone, length and words to avoid are in `config/cover-letter.json`.
 
 If employers ask for a transcript, save it as `transcript.pdf` in the project folder and it will be attached.
 
@@ -130,7 +130,7 @@ Open http://127.0.0.1:4310. Keep the terminal window open while you use it, and 
 3. **Score** judges each job against your resume, so the best matches come first. This step is optional.
 4. Open the **Apply** tab and fill in **Your details**. Some answers are already filled in, such as "No" for a criminal record and for non-competes, so check every one.
 5. For Workday jobs, save a password under **Workday account**, then press **Connect Gmail** and sign in once.
-6. Press **Start applying** to go through the jobs, best first. **Applications to do each time** sets how many each press does, and blank means all of them. One that can't be prepared doesn't count. To do just one, open it and press **Apply to this one**. A popup shows the resume, cover letter and answers as they're written. Closing it doesn't stop the work, and **Watch** brings it back. Tick **Tell me when the whole batch is filled in** to get a notification at the end. The page has to stay open for that. To save time, the next job's form is opened and its resume and cover letter are written while the current form is being filled in. Workday jobs wait their turn, because their forms are behind a sign-in.
+6. Press **Start applying** to go through the jobs, best first. **Applications to do each time** sets how many each press does, and blank means all of them. One that can't be prepared doesn't count. To do just one, open it and press **Apply to this one**. A popup shows the resume, cover letter and answers as they're written. Closing it doesn't stop the work, and **Watch** brings it back. Tick **Tell me when the whole batch is filled in** to get a notification at the end. Tick **Tell me when one is stuck or waiting for me** to get one when an application needs you, such as a sign-in or a question only you can answer, when one couldn't be prepared, or when the whole run is held up. The page has to stay open for both. To save time, the next job's form is opened and its resume and cover letter are written while the current form is being filled in. Workday jobs wait their turn, because their forms are behind a sign-in.
 7. For each application, read **Needs you**, press **Show the form**, finish what's left, check the rest, and press Submit in Chrome.
 8. Once the employer's page confirms it, the application moves to the **Applied** tab by itself. If it doesn't, press **I submitted it**.
 9. In **Applied**, set each one's status as you hear back: assessment, interview, offer, accepted, rejected or withdrawn. **Undo** moves one back if it wasn't really submitted. With **Connect Gmail** done, the app can also read employers' replies and set these for you. See [Replies from employers](#replies-from-employers).
@@ -160,7 +160,7 @@ If another site turns the app's Chrome away, **Copy answers** works for that one
 - **Texts, newsletters, job alerts and contact about future jobs:** always declined.
 - **Required terms and signatures:** agreed to and signed with your name, then listed so you can check them. It leaves a statement for you if it can't tell that it's true.
 - **Gender, race, veteran status and disability:** skipped unless required. Then it uses your answer, or declines if you left it blank.
-- **"Why this company?":** answered from your cover letter. If an employer wants your own first draft, it leaves the essays for you.
+- **"Why this company?":** answered from the posting and your interests, in line with your cover letter. If an employer wants your own first draft, it leaves the essays for you.
 - **AI rules:** if an employer asks applicants not to use AI, it writes nothing and fills in only your contact details. It never claims that AI wasn't used.
 - **Assessments and CAPTCHAs:** left for you.
 
@@ -193,7 +193,7 @@ This part needs an LLM. This implementation works with Claude, through [Claude C
 It is used for five things:
 
 - **Scoring** each job against your resume.
-- **Tailoring** the resume and cover letter. It can only select, reorder and reword what's in `data/master-resume.json`. A reworded line that adds a number, tool or claim is replaced with your original.
+- **Tailoring** the resume and cover letter. On the resume it can only select, reorder and reword what's in `data/master-resume.json`, and a reworded line that adds a number, tool or claim is replaced with your original. A letter may also explain in general terms how that kind of work goes, so read it before sending.
 - **Open questions** that the built-in rules can't answer. A drafted answer with facts that aren't yours is thrown out and left for you.
 - **Backup** when a form is unclear. If a question has no readable label, or no option matches your answer, it is shown the text around that box and says what it asks for. The app still does the clicking, and lists these so you can check them.
 - **Sorting employers' replies**, when `followUps` is on: rejection, assessment, interview, offer or unrelated.

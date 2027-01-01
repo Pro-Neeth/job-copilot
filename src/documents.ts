@@ -6,6 +6,7 @@ import type { Preferences } from "./preferences.ts";
 import { fitOnePage, letterHtml, toPdf, type ResumeContent } from "./render.ts";
 import { resumeText, type MasterResume } from "./resume.ts";
 import { condense } from "./score.ts";
+import { recites, VOICE } from "./voice.ts";
 
 export interface LetterSettings { tone: string; words: number; paragraphs: number; emphasize: string[]; avoid: string[]; greeting: string; signOff: string; instructions: string }
 export interface Change { where: string; original: string; text: string }
@@ -73,7 +74,7 @@ RESUME
 ${resume}
 The student graduates in May 2027.
 
-A LETTER THE STUDENT WROTE (match its voice, directness and structure; don't reuse its sentences)
+A LETTER THE STUDENT WROTE (take its plain, direct voice, but not its structure, its sentences or the way it lists experience)
 ${sample}
 
 SETTINGS
@@ -82,7 +83,9 @@ Length: at most ${s.words} words in total, in ${s.paragraphs} paragraphs
 ${s.emphasize.length ? `Bring in where it fits: ${s.emphasize.join("; ")}\n` : ""}Never use: ${s.avoid.join(", ")}
 ${s.instructions}
 
-Return only the body paragraphs: no greeting, sign-off, address or date. Open with why this specific job, using something concrete from the posting. Connect two or three pieces of real work to what the job needs. Don't restate the whole resume.`;
+${VOICE}
+
+Return only the body paragraphs: no greeting, sign-off, address or date. Open with why this specific job, starting from something concrete in the posting and what the student finds interesting about it. Don't open with "I am applying for". Build the middle on one piece of real work, or two at most, chosen for this job, and leave the rest of the resume out. Mention the degree in passing or not at all. End briefly, in a way that belongs to this letter.`;
 }
 
 const jobPrompt = (j: { title: string; company: string; description: string }, instructions: string) =>
@@ -200,10 +203,13 @@ export function createDocuments(o: DocumentsOptions) {
       return (data as { paragraphs?: string[] }).paragraphs ?? [];
     };
     let paragraphs = await write("");
-    const gaps = admits(paragraphs.join(" "));
-    if (gaps.length) {
-      const again = await write(`\n\nHere is your draft. Return it with these sentences removed or replaced by something the student has done, and change nothing else: ${gaps.join(" ")}\n\n<draft>\n${paragraphs.join("\n\n")}\n</draft>`);
-      if (again.length && admits(again.join(" ")).length < gaps.length) paragraphs = again;
+    const r = master();
+    const wrong = (p: string[]) => ({ gaps: admits(p.join(" ")), copied: recites(p.join(" "), r) });
+    const { gaps, copied } = wrong(paragraphs);
+    if (gaps.length || copied.length) {
+      const again = await write(`\n\nHere is your draft. Return it with only these sentences changed, plus whatever has to change around them to read well.${gaps.length ? `\nRemove these, or replace them with something the student has done: ${gaps.join(" ")}` : ""}${copied.length ? `\nThese repeat the resume. Say what they mean in plain words, without its figures or phrasing: ${copied.join(" ")}` : ""}\n\n<draft>\n${paragraphs.join("\n\n")}\n</draft>`);
+      const now = wrong(again);
+      if (again.length && now.gaps.length <= gaps.length && now.gaps.length + now.copied.length < gaps.length + copied.length) paragraphs = again;
     }
     if (!paragraphs.length) throw new Error("Claude returned an empty letter. Try again.");
     await writeLetter(jobId, paragraphs.join("\n\n"), false);

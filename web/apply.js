@@ -28,13 +28,26 @@ const copyAnswers = (a) => showAnswers(a, () => api(`/api/applications/${a.jobId
 const howMany = () => { const n = Math.floor(Number(localStorage.getItem("how-many"))); return n > 0 ? n : null; };
 const startAll = async () => { await api("/api/apply/start", { count: howMany() }); openWatch(); };
 
-/** Whether you asked to be told when a batch is done, and the browser allows it. */
-const telling = () => "Notification" in window && Notification.permission === "granted" && localStorage.getItem("tell-when-done") === "on";
+/** What you can be told about: the switch's label, and what the sample notification says. */
+const TELL = {
+  done: ["Tell me when the whole batch is filled in", "You'll get one like this when the whole batch is filled in."],
+  stuck: ["Tell me when one is stuck or waiting for me", "You'll get one like this when an application needs you, or when the app can't go on."],
+};
+/** Whether you asked to be told about this, or about anything, and the browser allows it. */
+const telling = (...kinds) => "Notification" in window && Notification.permission === "granted" && (kinds.length ? kinds : Object.keys(TELL)).some((k) => localStorage.getItem(`tell-when-${k}`) === "on");
+/** Shows a notification that stays until you deal with it. A newer one with the same tag takes its place. */
+function tell(title, body, tag) {
+  const n = new Notification(title, { body, tag, renotify: true, requireInteraction: true });
+  n.onclick = () => { window.focus(); if (!visible) $('[data-view="apply"]').click(); n.close(); };
+  return n;
+}
+/** Every place is taken, so nothing more is filled in until you submit or close a form. */
+const isFull = (live) => /forms are waiting for you/.test(live.step);
 const batch = { busy: false, jobs: new Set(), last: null, counted: 0 };
 
 /** Tells you once the whole batch is filled in: it finished, stopped by itself, or has as many forms open as you allow. */
 function followBatch({ live, applications }) {
-  const full = /forms are waiting for you/.test(live.step);
+  const full = isFull(live);
   const busy = live.running && !full;
   if (live.prepared < batch.counted) batch.counted = 0; // a new run
   if (busy && live.job && live.job.id !== batch.last) batch.jobs.add(live.job.id);
@@ -47,29 +60,78 @@ function followBatch({ live, applications }) {
   batch.last = live.job?.id ?? null;
   batch.counted = live.prepared;
   const early = live.step === "Stopped";
-  if (!many || !telling() || (early && !live.note)) return; // with no reason given, you pressed Stop
+  if (early && !live.note) return; // with no reason given, you pressed Stop
+  // Stopping by itself is being stuck, even on one form. Having every place taken is waiting for you.
+  if (!(many && telling("done")) && !((early || (many && full)) && telling("stuck"))) return;
   const open = (state) => applications.filter((a) => a.open && a.state === state).length;
   const signin = open("signin");
   const aside = applications.filter((a) => a.byHand && a.state === "ready").length;
-  const n = new Notification(early ? "Filling in forms stopped early" : "The whole batch is filled in", {
-    body: early ? live.note : `Open in Chrome for you to check and submit: ${open("ready")}.${aside ? ` Set aside to finish in your normal browser: ${aside}.` : ""}${signin ? ` Waiting for you to sign in: ${signin}.` : ""}${full ? " More get filled in as you submit or close these." : ""}`,
-    tag: "batch", requireInteraction: true,
-  });
-  n.onclick = () => { window.focus(); n.close(); };
+  tell(early ? "Filling in forms stopped early" : full ? "Waiting for you to submit or close a form" : "The whole batch is filled in",
+    early ? live.note : `Open in Chrome for you to check and submit: ${open("ready")}.${aside ? ` Set aside to finish in your normal browser: ${aside}.` : ""}${signin ? ` Waiting for you to sign in: ${signin}.` : ""}${full ? " More get filled in as you submit or close these." : ""}`, "batch");
 }
 
-/** The switch for it. Turning it on shows one right away, so you can see that they get through. */
-function tellSwitch() {
+/** Nothing is left to do about these: the job is gone, you'd already applied, or you closed the tab yourself. */
+const OVER = /^(?:The posting has closed|Workday says you've already applied|The tab was closed)/;
+/** Longer than any one step takes. A single question to Claude is given up on after 5 minutes. */
+const QUIET_MS = 6 * 60_000;
+const short = (text, max = 90) => (text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text);
+/** What one application is waiting for, in a line. */
+const waitingFor = (a) => a.state === "signin" ? "Sign in or create your account"
+  : a.state === "failed" ? short(a.note, 160)
+  : a.needs.length === 1 ? `${short(a.needs[0].label)}: ${short(a.needs[0].why, 120)}`
+  : `${a.needs.length} things left for you: ${a.needs.slice(0, 3).map((n) => short(n.label, 50)).join("; ")}${a.needs.length > 3 ? "; and more" : ""}`;
+
+/** What's holding up everything, if something is. Having every place taken is left to followBatch. */
+function heldUp(live, quiet) {
+  if (!live.running) return null;
+  if (live.waitingUntil) return ["Paused until your Claude plan's limit resets", `${stepText(live)}. It carries on by itself after that.`];
+  if (live.step.startsWith("Waiting for you to sign in to Gmail")) return ["Waiting for you to sign in to Gmail", "Close that window when you're done, and it carries on."];
+  if (quiet >= QUIET_MS) return ["Job Copilot may be stuck", `Nothing has changed for ${Math.round(quiet / 60_000)} minutes${live.job ? ` on ${live.job.title} at ${live.job.company}` : ""}. Last step: ${live.step}. Have a look at it in Chrome.`];
+  return null;
+}
+
+const stuck = { known: null, told: new Set(), note: null, held: "", heldNote: null, doing: "", quiet: 0, at: 0 };
+/** Tells you about each application that stops for you, once, and when something holds up the whole run. */
+export function followStuck({ live, applications }, now = Date.now()) {
+  const was = stuck.known;
+  const waiting = applications.filter((a) => a.state !== "submitted" && a.state !== "skipped" && needsYou(a) && !OVER.test(a.note));
+  // The first look only learns what was already there. Undoing a submission isn't news either.
+  const fresh = was ? waiting.filter((a) => was.get(a.jobId)?.at !== a.updatedAt && was.get(a.jobId)?.state !== "submitted") : [];
+  stuck.known = new Map(applications.map((a) => [a.jobId, { at: a.updatedAt, state: a.state }]));
+  stuck.told = new Set(waiting.filter((a) => stuck.told.has(a.jobId) || fresh.includes(a)).map((a) => a.jobId));
+  if (fresh.length && telling("stuck")) {
+    const [a] = fresh;
+    const all = stuck.told.size;
+    stuck.note = fresh.length > 1
+      ? tell(`${fresh.length} applications need you`, fresh.slice(0, 4).map((x) => `${x.company}: ${short(waitingFor(x))}`).join("\n") + (all > Math.min(fresh.length, 4) ? `\n${all} need you in all.` : ""), "stuck")
+      : tell(`${a.state === "failed" ? "Stuck on" : "Waiting for you:"} ${a.company}`, `${a.title}\n${waitingFor(a)}${all > 1 ? `\n${all} need you in all.` : ""}`, "stuck");
+  }
+  // Once you've dealt with all of them, it goes away by itself.
+  if (!stuck.told.size) { stuck.note?.close(); stuck.note = null; }
+
+  const doing = JSON.stringify([live.step, live.job?.id, live.prepared, live.resume, live.letter, live.fields]);
+  // A page in the background is checked about once a minute. A longer gap means the PC was asleep.
+  stuck.quiet = live.running && !isFull(live) && doing === stuck.doing ? stuck.quiet + Math.min(now - stuck.at, 60_000) : 0;
+  Object.assign(stuck, { doing, at: now });
+  const held = heldUp(live, stuck.quiet);
+  if (was && held && held[0] !== stuck.held && telling("stuck")) stuck.heldNote = tell(...held, "held");
+  if (!held) { stuck.heldNote?.close(); stuck.heldNote = null; }
+  stuck.held = held?.[0] ?? "";
+}
+
+/** The switch for one of them. Turning it on shows one right away, so you can see that they get through. */
+function tellSwitch(kind) {
+  const [label, sample] = TELL[kind];
   const said = el("span", { className: "muted", role: "status" });
-  const box = el("input", { type: "checkbox", checked: telling(), onchange: async () => {
+  const box = el("input", { type: "checkbox", checked: telling(kind), onchange: async () => {
     const wanted = box.checked;
     const allowed = wanted && "Notification" in window && (await Notification.requestPermission()) === "granted";
-    localStorage.setItem("tell-when-done", allowed ? "on" : "off");
+    localStorage.setItem(`tell-when-${kind}`, allowed ? "on" : "off");
     box.checked = allowed;
     said.textContent = allowed ? "On. Keep this page open." : wanted ? "Your browser is blocking notifications from this page. Allow them in its site settings, then try again." : "";
-    if (allowed) new Notification("Notifications are on", { body: "You'll get one like this when the whole batch is filled in.", tag: "batch" });
+    if (allowed) new Notification("Notifications are on", { body: sample, tag: "sample" });
   } });
-  return el("label", { className: "toggle" }, box, "Tell me when the whole batch is filled in", said);
+  return el("label", { className: "toggle" }, box, label, said);
 }
 
 /** The setting for how many to do at a time. It's saved as you type. */
@@ -95,6 +157,8 @@ export function showApply(on) {
 }
 
 function build(s) {
+  // If you already asked to hear when a batch is done, this starts on too. You can turn it off by itself.
+  if (localStorage.getItem("tell-when-stuck") === null && telling("done")) localStorage.setItem("tell-when-stuck", "on");
   const field = (q) => {
     const input = q.options ? el("select", { name: q.key }, el("option", { value: "", textContent: "Leave blank" }), ...q.options.map((o) => el("option", { value: o, textContent: o }))) : el("input", { name: q.key, type: "text", autocomplete: "off" });
     input.value = s.details[q.key];
@@ -120,7 +184,7 @@ function build(s) {
       el("details", { open: !s.details.city }, el("summary", { textContent: "Your details" }), form),
       el("details", { open: !s.account.password }, el("summary", { textContent: "Workday account" }), account)),
     el("div", { className: "queue" },
-      el("div", { className: "now" }, el("div", {}, el("h2", { id: "apply-job" }), el("p", { id: "apply-step", role: "status" }), el("p", { id: "apply-note", className: "error" }), el("p", { id: "apply-plan", className: "muted" }), howManyBox(), tellSwitch()),
+      el("div", { className: "now" }, el("div", {}, el("h2", { id: "apply-job" }), el("p", { id: "apply-step", role: "status" }), el("p", { id: "apply-note", className: "error" }), el("p", { id: "apply-plan", className: "muted" }), howManyBox(), ...Object.keys(TELL).map(tellSwitch)),
         el("button", { id: "apply-start", type: "button", className: "primary", onclick: () => startAll().then(tick, fail) }), el("button", { id: "apply-watch", type: "button", textContent: "Watch", onclick: () => { openWatch(); void tick(); } }), el("button", { id: "apply-stop", type: "button", textContent: "Stop", onclick: () => api("/api/apply/stop", {}).then(tick, fail) })),
       el("div", { id: "applications" })));
   built = true;
@@ -155,6 +219,7 @@ async function tick() {
     const { live } = s;
     busy = live.running;
     followBatch(s);
+    followStuck(s);
     $("#apply-job").textContent = live.job ? `${live.job.title} · ${live.job.company}` : "Go through every posting";
     $("#apply-step").textContent = live.step ? stepText(live) : "For each one, best first: write a resume and cover letter, then fill in the form in Chrome. You press Submit, and it moves to the Applied tab. Lever's are set aside with answers to copy instead.";
     $("#apply-note").textContent = live.note;
