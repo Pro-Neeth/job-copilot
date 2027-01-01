@@ -700,11 +700,16 @@ export function createApplier(o: ApplierOptions) {
   };
 
   const sameJob = (j: { company: string; title: string }): string => `${companyKey(j.company)}|${titleKey(j.title)}`;
-  /** The best posting that hasn't been prepared yet, leaving out the one being worked on. */
-  const bestLeft = (current?: ApplyJob): ApplyJob | null => {
+  /** What Start applying has left, leaving out the one being worked on: Best matches and saved jobs, then the strongest maybes. */
+  const jobsLeft = (current?: ApplyJob): { first: ApplyJob[]; maybes: ApplyJob[] } => {
     const done = new Set([...o.store.applications(), ...(current ? [current] : [])].map(sameJob));
-    return o.store.jobsToApply(password.saved).find((j) => !done.has(sameJob(j))) ?? null;
+    // The same job can be posted more than once.
+    const fresh = (jobs: ApplyJob[]) => jobs.filter((j) => !done.has(sameJob(j)) && done.add(sameJob(j)));
+    const from = o.prefs().apply.maybesFrom;
+    return { first: fresh(o.store.jobsToApply(password.saved)), maybes: from === null ? [] : fresh(o.store.maybesToApply(password.saved, from)) };
   };
+  const bestLeft = (current?: ApplyJob): ApplyJob | null => { const { first, maybes } = jobsLeft(current); return first[0] ?? maybes[0] ?? null; };
+  const counts = () => { const { first, maybes } = jobsLeft(); return { remaining: first.length + maybes.length, maybes: maybes.length, maybesFrom: o.prefs().apply.maybesFrom }; };
 
   /**
    * Opens the next job behind this one and has its resume and letter written while this form is filled in. The form is
@@ -1013,7 +1018,7 @@ export function createApplier(o: ApplierOptions) {
       }
       const id = wanted.shift();
       const job = id ? o.store.applyJob(id) : bestLeft();
-      if (!job) { live.step = id ? "That job's form isn't one I can fill yet" : "Done: there are no more Best matches or saved jobs that I can fill in"; if (id) continue; break; }
+      if (!job) { live.step = id ? "That job's form isn't one I can fill yet" : "Done: there are no more Best matches, saved jobs or strong maybes that I can fill in"; if (id) continue; break; }
       began = Date.now();
       if (!id) picked.add(job.id);
       try {
@@ -1128,7 +1133,7 @@ export function createApplier(o: ApplierOptions) {
       return mail;
     },
     mailState: (): MailCheck => mail,
-    state: () => ({ live, plan: o.plan, mail, mailOn: o.prefs().followUps.enabled, account: { email: loadResume(`${o.dataDir}/master-resume.json`).contact.email ?? "", password: password.saved, mailOpen }, details: loadDetails(detailsPath), applications: o.store.applications().map((a) => ({ ...a, open: tabs.has(a.jobId), byHand: byHand(a.url), pictured: existsSync(`${o.dataDir}/documents/${a.jobId}-form.png`), answered: existsSync(`${o.dataDir}/documents/${a.jobId}-fields.json`), old: tooOld(a.type, a.postedAt, o.prefs(), Date.now()) })), remaining: o.store.jobsToApply(password.saved).length }),
+    state: () => ({ live, plan: o.plan, mail, mailOn: o.prefs().followUps.enabled, account: { email: loadResume(`${o.dataDir}/master-resume.json`).contact.email ?? "", password: password.saved, mailOpen }, details: loadDetails(detailsPath), applications: o.store.applications().map((a) => ({ ...a, open: tabs.has(a.jobId), byHand: byHand(a.url), pictured: existsSync(`${o.dataDir}/documents/${a.jobId}-form.png`), answered: existsSync(`${o.dataDir}/documents/${a.jobId}-fields.json`), old: tooOld(a.type, a.postedAt, o.prefs(), Date.now()) })), ...counts() }),
     saveDetails: (given: Record<string, unknown>) => saveDetails(detailsPath, given),
     /** What went into the form, in its order, for finishing it by hand somewhere else. */
     async answers(jobId: number): Promise<{ fields: Live["fields"] } | null> {

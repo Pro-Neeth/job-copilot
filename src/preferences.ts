@@ -23,7 +23,8 @@ interface PreferencesFile {
   /** Building and construction firms: skipped, except for ML roles. */
   constructionCompanies: string[];
   claude: ClaudeSettings;
-  apply: { maxOpenForms: number; agreeToRequired: boolean };
+  /** maybesFrom is the lowest score a "maybe" needs for Start applying to go on with it. Leave it out to keep to Best matches. */
+  apply: { maxOpenForms: number; agreeToRequired: boolean; maybesFrom?: number | null };
   schedule: { listsEveryHours: number; boardsEveryHours: number };
   /** Reading Gmail for employers' replies. Off unless set; older files don't have it. */
   followUps?: Partial<FollowUpSettings>;
@@ -45,7 +46,7 @@ export interface Preferences {
   blocked: Set<string>;
   construction: RegExp;
   claude: ClaudeSettings;
-  apply: { maxOpenForms: number; agreeToRequired: boolean };
+  apply: { maxOpenForms: number; agreeToRequired: boolean; maybesFrom: number | null };
   skillNames: string[];
   schedule: { listsEveryHours: number; boardsEveryHours: number };
   followUps: FollowUpSettings;
@@ -83,7 +84,7 @@ export function parsePreferences(json: string): Preferences {
     blocked: new Set(f.blockedCompanies.map(companyKey)),
     construction: phrases(f.constructionCompanies),
     claude: f.claude,
-    apply: f.apply,
+    apply: { ...f.apply, maybesFrom: f.apply.maybesFrom ?? null },
     skillNames: f.skills,
     schedule: f.schedule,
     followUps: { enabled: f.followUps?.enabled ?? false, everyHours: f.followUps?.everyHours ?? 24, lookBackDays: f.followUps?.lookBackDays ?? 90 },

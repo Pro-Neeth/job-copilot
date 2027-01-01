@@ -81,3 +81,22 @@ export function readRequirements(whole: string): Requirements {
     buildingOrGrid: buildingHits.size >= 2 || buildingHits.has("mep"),
   };
 }
+
+const STUDYING = /\b(?:pursuing|enrol(?:l?ed|l?ment|ling)|working towards?|students?|candidates?)\b/i;
+const GRADUATE = /\bgraduate[- ](?:level|students?|degree|program|school)\b/i;
+/** Each sentence or bullet. Initials such as "M.S." don't end one. */
+const sentences = (text: string): string[] => text.replace(/\b(Ph|[MB])\.\s?(D|S|A|Eng)\b\.?/g, "$1$2").split(/\n|[.;!?]\s+|\s•\s/);
+
+/**
+ * Whether a job is for people already in a master's or PhD program. One that also takes undergraduates isn't. What Claude
+ * noted as missing counts too, because postings word this in many ways.
+ */
+export function wantsGradStudent(description: string, missing: string[] = []): boolean {
+  const asks = (list: string[]) => list.filter((s) => STUDYING.test(s) && !OPTIONAL.test(s));
+  const grad = (s: string) => MASTER.test(s) || PHD.test(s) || GRADUATE.test(s);
+  const undergrad = (s: string) => BACHELOR.test(s) || BACHELOR_I.test(s) || /\b(?:rising|college) (?:juniors?|seniors?)\b/i.test(s);
+  const noted = asks(sentences(missing.join("\n")));
+  if (noted.some((s) => grad(s) && !undergrad(s))) return true;
+  const stated = asks(sentences(requiredPart(description)));
+  return stated.some(grad) && !stated.some(undergrad);
+}

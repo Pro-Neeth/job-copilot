@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import type { Board, Evaluation, JobFacts, JobType, Posting, Verdict } from "./types.ts";
 import type { Fit } from "./score.ts";
+import { wantsGradStudent } from "./requirements.ts";
 import { jobKey, withoutPlace } from "./text.ts";
 
 const SCHEMA = `
@@ -65,7 +66,7 @@ const ADDED_TO_FOLLOW_UPS: Record<string, string> = { unclear: "INTEGER NOT NULL
 
 export type Status = "new" | "saved" | "hidden" | "applied";
 export type View = "best" | "possible" | "adjacent" | "saved" | "filtered";
-export interface ApplyJob { id: number; title: string; company: string; description: string; pay: string | null; url: string; type: string; locations: string[] }
+export interface ApplyJob { id: number; title: string; company: string; description: string; pay: string | null; url: string; type: string; locations: string[]; /** What Claude noted as missing. */ missing: string[] }
 /** Something on a form that is left for you, and why. */
 export interface Need { label: string; why: string }
 export type ApplicationState = "ready" | "signin" | "submitted" | "skipped" | "failed";
@@ -278,6 +279,10 @@ export class Store {
   /** Jobs whose form the app can fill: saved ones first, then best matches by fit. */
   /** With a Workday password saved, employers you have no account with yet are included too. */
   jobsToApply(newAccounts = false): ApplyJob[] { return this.applyRows(`(${IN_VIEW.best} OR j.status = 'saved') AND ${LIVE} AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id)`, newAccounts); }
+  /** What's done after those: jobs Claude wasn't sure you qualify for but scored this high, unless they want a current grad student. */
+  maybesToApply(newAccounts: boolean, from: number): ApplyJob[] {
+    return this.applyRows(`${IN_VIEW.possible} AND j.status <> 'saved' AND j.fit >= ? AND ${LIVE} AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id)`, newAccounts, from).filter((j) => !wantsGradStudent(j.description, j.missing));
+  }
   applyJob(id: number): ApplyJob | null { return this.applyRows("j.id = ?", true, id)[0] ?? null; }
   /** Remembers an employer whose Workday you have signed in to, so its other jobs can be prepared too. */
   /** Employers where you have a Workday account, whether or not its email is verified yet. */
@@ -292,8 +297,8 @@ export class Store {
   addSignIn(host: string): void { this.db.prepare("INSERT OR IGNORE INTO signins (host) VALUES (?)").run(host); }
   private applyRows(where: string, anyWorkday: boolean, ...args: number[]): ApplyJob[] {
     const form = formsOf(anyWorkday);
-    return (this.db.prepare(`SELECT j.id, j.title, j.company, j.description, j.pay, j.type, j.locations, (SELECT p.url ${form} ${FIRST_FORM}) AS url FROM jobs j
-      WHERE ${where} AND j.description IS NOT NULL AND EXISTS (SELECT 1 ${form}) ORDER BY j.status = 'saved' DESC, ${RANK} DESC, j.id`).all(...args) as Row[]).map((r) => ({ ...r, locations: JSON.parse(r.locations as string) as string[] }) as unknown as ApplyJob);
+    return (this.db.prepare(`SELECT j.id, j.title, j.company, j.description, j.pay, j.type, j.locations, COALESCE(j.fit_missing, '[]') AS missing, (SELECT p.url ${form} ${FIRST_FORM}) AS url FROM jobs j
+      WHERE ${where} AND j.description IS NOT NULL AND EXISTS (SELECT 1 ${form}) ORDER BY j.status = 'saved' DESC, ${RANK} DESC, j.id`).all(...args) as Row[]).map((r) => ({ ...r, locations: JSON.parse(r.locations as string) as string[], missing: JSON.parse(r.missing as string) as string[] }) as unknown as ApplyJob);
   }
   saveApplication(jobId: number, a: Application, now: number): void {
     this.db.prepare("INSERT OR REPLACE INTO applications (job_id, state, url, needs, note, updated_at) VALUES (?, ?, ?, ?, ?, ?)").run(jobId, a.state, a.url, JSON.stringify(a.needs), a.note, now);

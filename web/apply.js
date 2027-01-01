@@ -144,6 +144,7 @@ function howManyBox() {
 let started = false;
 /** How many jobs Start applying has left to choose from. */
 let remaining = 0;
+let maybes = 0;
 /** The button says how many it will really do, which is fewer than you set when there aren't that many left. */
 function startLabel() {
   const n = howMany();
@@ -164,7 +165,11 @@ function openList(view, fills) {
 }
 const reachBox = () => el("section", { className: "reach", ariaLabel: "What the app can fill in" },
   el("div", { className: "tiles" }, ...Object.entries(REACH).map(([key, [label, view, fills]]) => el("button", { type: "button", onclick: () => openList(view, fills) }, el("strong", { id: `reach-${key}`, textContent: "…" }), " ", label))),
-  el("p", { className: "muted", textContent: "Start applying takes Best matches and jobs you saved. It leaves the ones under Possible alone until Claude scores them as a match, or you save them." }));
+  el("p", { id: "reach-order", className: "muted" }));
+/** Which ones Start applying takes, and in what order. */
+const orderText = (from) => from == null
+  ? "Start applying takes Best matches and jobs you saved. It leaves the ones under Possible alone until Claude scores them as a match, or you save them."
+  : `Start applying does your Best matches and saved jobs first (${number(remaining - maybes)}), then the ones under Possible that Claude scored ${from} or higher (${number(maybes)}). It skips those that want someone already in a master's or PhD program.`;
 const counted = { at: 0, remaining: -1 };
 /** Counting goes through every job, so it's done when something was filled in and otherwise a few times a minute. */
 async function countReach() {
@@ -254,6 +259,8 @@ async function tick() {
     updateWatch(s, copyAnswers);
     started = !!live.job;
     remaining = s.remaining;
+    maybes = s.maybes;
+    $("#reach-order").textContent = orderText(s.maybesFrom);
     startLabel();
     if (visible) await countReach();
     const list = [...on].sort().join() + JSON.stringify(s.applications);
