@@ -45,7 +45,9 @@ export const READ_FORM = `(() => {
       group.forEach((x) => seen.add(x));
       if (!group.some((x) => shown(x) || shown(x.closest("label") || forLabel(x) || x))) continue;
       const own = (x) => clean(forLabel(x)?.innerText || x.closest("label")?.innerText || x.getAttribute("aria-label") || x.value);
-      const l = heading(e) || own(e);
+      // The set can have a question of its own, when the heading around it covers a whole section.
+      const set = e.closest('[role="radiogroup"]');
+      const l = (set && clean(forLabel(set)?.innerText)) || heading(e) || own(e);
       add(group, { kind: t === "radio" ? "radio" : "checkboxes", label: l, required: group.some((x) => must(x, l)), options: group.map(own), value: group.filter((x) => x.checked).map(own).join("; ") });
       continue;
     }
@@ -56,7 +58,7 @@ export const READ_FORM = `(() => {
     }
     if (e.getAttribute("aria-hidden") === "true" || e.tabIndex === -1) continue;
     if (["hidden", "submit", "reset", "image", "password", "search"].includes(t) || !shown(e)) continue;
-    const l = label(e); const combo = e.getAttribute("role") === "combobox" || e.classList.contains("location-input") || e.getAttribute("aria-autocomplete") === "list";
+    const l = /country code/i.test((e.getAttribute("aria-label") || "") + " " + (e.placeholder || "")) ? "Phone country code" : label(e); const combo = e.getAttribute("role") === "combobox" || e.classList.contains("location-input") || e.getAttribute("aria-autocomplete") === "list";
     if (t === "select") add([e], { kind: "select", label: l, required: must(e, l), options: [...e.options].map((o) => clean(o.text)).filter(Boolean), value: e.selectedIndex > 0 ? clean(e.options[e.selectedIndex].text) : "" });
     else if (combo) add([e], { kind: "combobox", label: l, required: must(e, l), value: clean(e.closest('[class*="control"]')?.querySelector('[class*="single-value"], [class*="singleValue"]')?.innerText) || e.value });
     else add([e], { kind: t === "textarea" ? "longtext" : t === "date" ? "date" : "text", label: l, required: must(e, l), value: e.value, ...(t === "number" || e.inputMode === "numeric" ? { digits: true } : {}) });

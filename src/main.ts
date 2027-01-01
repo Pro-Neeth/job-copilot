@@ -34,7 +34,7 @@ const applier = createApplier({ store, documents, ask, plan, dataDir, filesDir: 
 
 let stopper = new AbortController();
 
-const tasks: Record<TaskKind, () => Promise<string>> = {
+const tasks: Record<TaskKind, (count: number | null) => Promise<string>> = {
   async check() {
     // Company boards keep their own schedule; Workday's job indexes are read about once a day.
     const daily = Date.now() - (store.lastFinished(true) ?? 0) > prefs.schedule.boardsEveryHours * HOUR;
@@ -46,17 +46,17 @@ const tasks: Record<TaskKind, () => Promise<string>> = {
     try { await readPages({ store, prefs, fetcher, progress, opener, stop: stopper.signal }); } finally { await opener.close(); }
     return progress.stages[0]?.note ?? "nothing to read";
   },
-  async score() {
+  async score(count) {
     const resume = resumeText(loadResume(`${dataDir}/master-resume.json`));
-    const used = await scoreJobs({ store, ask, progress, settings: prefs.claude, resume, stop: stopper.signal });
+    const used = await scoreJobs({ store, ask, progress, settings: prefs.claude, resume, limit: count, stop: stopper.signal });
     return `${progress.stages[0]?.note ?? "nothing to score"}; ${used.inputTokens + used.cachedTokens} tokens in, ${used.outputTokens} out`;
   },
 };
 
-async function run(kind: TaskKind): Promise<void> {
+async function run(kind: TaskKind, count: number | null = null): Promise<void> {
   try {
     prefs = loadPreferences(prefsPath);
-    console.log(`${kind} finished: ${await tasks[kind]()}`);
+    console.log(`${kind} finished: ${await tasks[kind](count)}`);
   } catch (err) {
     progress.error = err instanceof Error ? err.message : String(err);
     console.error(`${kind} stopped: ${progress.error}`);
@@ -66,12 +66,12 @@ async function run(kind: TaskKind): Promise<void> {
   }
 }
 
-/** One task at a time. */
-function start(kind: TaskKind): boolean {
+/** One task at a time. The count is how many jobs to score, and null is all of them. */
+function start(kind: TaskKind, count: number | null = null): boolean {
   if (progress.running) return false;
   stopper = new AbortController();
   Object.assign(progress, idleProgress(), { running: true, kind, startedAt: Date.now() });
-  void run(kind);
+  void run(kind, count);
   return true;
 }
 

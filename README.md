@@ -4,7 +4,7 @@ Finds internships and new grad jobs that fit you, writes a tailored resume and c
 
 - **Finds jobs** from public job lists and company job boards, and filters out the ones you don't qualify for.
 - **Tailors** a one-page resume and a cover letter to each posting, using only facts from your own resume.
-- **Fills in applications** on Greenhouse, Ashby and Workday, including Workday accounts. For Lever, it gives you the answers to copy.
+- **Fills in applications** on Greenhouse, Ashby, Eightfold and Workday, including Workday accounts. For Lever, it gives you the answers to copy.
 - **Tracks** what is ready, what needs you, and what you've submitted.
 - **Never presses Submit.** Anything it doesn't know is left blank and listed for you.
 
@@ -128,15 +128,19 @@ Open http://127.0.0.1:4310. Keep the terminal window open while you use it, and 
 
 1. **Check for jobs** collects openings. The first check takes about 15 minutes, and jobs appear as they're found. After that it checks by itself while the app is open.
 2. **Read descriptions** opens postings that came without a description, one page at a time per site.
-3. **Score** judges each job against your resume, so the best matches come first. This step is optional.
+3. **Score** judges each job against your resume, so the best matches come first. This step is optional. **Jobs to score** sets how many each press does, starting with the most promising, and blank means all of them. Each job in the lists says whether the app can fill in its form, gives you answers to copy, or leaves it to you, and you can filter by that.
 4. Open the **Apply** tab and fill in **Your details**. Some answers are already filled in, such as "No" for a criminal record and for non-competes, so check every one.
 5. For Workday jobs, save a password under **Workday account**, then press **Connect Gmail** and sign in once.
-6. Press **Start applying** to go through the jobs, best first. **Applications to do each time** sets how many each press does, and blank means all of them. With a number there, every form in the batch stays open for you, and it only waits if this PC runs low on memory. One that can't be prepared doesn't count. To do just one, open it and press **Apply to this one**. A popup shows the resume, cover letter and answers as they're written. Closing it doesn't stop the work, and **Watch** brings it back. Tick **Tell me when the whole batch is filled in** to get a notification at the end. Tick **Tell me when one is stuck or waiting for me** to get one when an application needs you, such as a sign-in or a question only you can answer, when one couldn't be prepared, or when the whole run is held up. The page has to stay open for both. To save time, the next job's form is opened and its resume and cover letter are written while the current form is being filled in. Workday jobs wait their turn, because their forms are behind a sign-in.
+6. Press **Start applying** to go through the jobs, best first. **Applications to do each time** sets how many each press does, and blank means all of them. With a number there, every form in the batch stays open for you, and it only waits if this PC runs low on memory. One that can't be prepared doesn't count. The numbers at the top show how many it has left to fill in, how many Best matches are yours to do, and how many more it could fill in under **Possible**. To do just one, open it and press **Apply to this one**. A popup shows the resume, cover letter and answers as they're written. Closing it doesn't stop the work, and **Watch** brings it back. Tick **Tell me when the whole batch is filled in** to get a notification at the end. Tick **Tell me when one is stuck or waiting for me** to get one when an application needs you, such as a sign-in or a question only you can answer, when one couldn't be prepared, or when the whole run is held up. The page has to stay open for both. To save time, the next job's form is opened and its resume and cover letter are written while the current form is being filled in. Workday jobs wait their turn, because their forms are behind a sign-in.
 7. For each application, read **Needs you**, press **Show the form**, finish what's left, check the rest, and press Submit in Chrome.
 8. Once the employer's page confirms it, the application moves to the **Applied** tab by itself. If it doesn't, press **I submitted it**.
 9. In **Applied**, set each one's status as you hear back: assessment, interview, offer, accepted, rejected or withdrawn. **Undo** moves one back if it wasn't really submitted. With **Connect Gmail** done, the app can also read employers' replies and set these for you. See [Replies from employers](#replies-from-employers).
 
 If a form has been closed, **Open and fill again** brings it back from your saved answers.
+
+### Eightfold applications
+
+Eightfold runs the careers pages of many large employers, at addresses ending in `eightfold.ai`. The app reads the employer's `robots.txt` first and only opens the form if it's allowed. Employers that want you to sign in first, or move the form to their own site, are left for you to do in your own browser. The app remembers them, so their other jobs are marked **Apply yourself**.
 
 ### Lever applications
 

@@ -5,6 +5,8 @@ import { showApplied } from "./applied.js";
 const PAGE = 50;
 const TYPES = { new_grad: "New grad", internship: "Internship", entry: "Level not stated" };
 const VERDICTS = { yes: "Meets requirements", check: "Check requirements", no: "Filtered out" };
+/** Who fills in the form, as the tag on each job says it. */
+const FILLS = { app: "App fills it in", answers: "Answers to copy", you: "Apply yourself", stuck: "App got stuck" };
 const EMPTY = {
   best: "No best matches here yet. Check for jobs, or loosen the filters.",
   possible: "No possible matches here. Check for jobs, or loosen the filters.",
@@ -15,11 +17,23 @@ const EMPTY = {
 const TASKS = { check: "Checking…", read: "Reading…", score: "Scoring…" };
 /** Tabs with their own page. The rest are lists of jobs. */
 const PAGES = ["apply", "applied"];
-const state = { view: "best", jobs: [], total: 0, selected: null, request: 0, running: false };
+const state = { view: "best", jobs: [], total: 0, fillable: 0, unscored: 0, selected: null, request: 0, running: false };
 
 const places = (l, max) => (l.length ? l.slice(0, max).join("; ") + (l.length > max ? ` +${l.length - max} more` : "") : "Location not given");
 const verdictLabel = (j) => (j.verdict === "check" && !j.hasDescription ? "Requirements not read" : VERDICTS[j.verdict]);
 const fitLabel = (j) => (j.fit == null ? "" : `Fit ${j.fit} · `);
+const fillsTag = (j) => el("span", { className: `fills ${j.fills}`, textContent: FILLS[j.fills] });
+/** What the tag means for this job. */
+function fillsWhy(j) {
+  if (j.fills === "app") return j.hasDescription ? "The app can fill in this form. You check it and press Submit." : "The app can fill in this form, once Read descriptions has fetched the posting.";
+  if (j.fills === "answers") return "This one is on Lever, so the app writes the answers and you copy them into the form.";
+  if (j.fills === "stuck") return "The app tried this one and couldn't fill it in. The Apply tab says why and lets you try again.";
+  const site = new URL(j.url).hostname.replace(/^www\./, "");
+  return /(?:^|\.)jobright\.ai$/.test(site) ? "The app only has Jobright's page for this one, not the employer's form." : `The app can't fill in forms on ${site}.`;
+}
+/** How many jobs each press of Score with Claude does. Null is all of them. */
+const scoreMany = () => { const n = Math.floor(Number(localStorage.getItem("score-many"))); return n > 0 ? n : null; };
+const scoreLabel = () => { const n = scoreMany(); return n && n < state.unscored ? `Score ${number(n)} of ${number(state.unscored)} with Claude` : `Score with Claude (${number(state.unscored)})`; };
 const trackLabel = (id) => $(`#filters [name=track] option[value="${CSS.escape(id)}"]`)?.textContent ?? id;
 
 async function loadJobs({ append = false } = {}) {
@@ -28,19 +42,20 @@ async function loadJobs({ append = false } = {}) {
   params.set("view", state.view);
   params.set("limit", PAGE);
   params.set("offset", append ? state.jobs.length : 0);
-  const { total, jobs } = await api(`/api/jobs?${params}`);
+  const { total, fillable, jobs } = await api(`/api/jobs?${params}`);
   if (request !== state.request) return; // a newer search has started
   state.jobs = append ? [...state.jobs, ...jobs] : jobs;
-  state.total = total;
+  Object.assign(state, { total, fillable });
   renderList();
 }
 
 function renderList() {
-  $("#total").textContent = state.total ? `${number(state.total)} job${state.total === 1 ? "" : "s"}, best first` : EMPTY[state.view];
+  const chosen = $("#filters [name=fills]").value;
+  $("#total").textContent = state.total ? `${number(state.total)} job${state.total === 1 ? "" : "s"}, best first${chosen ? "" : ` · the app can fill in ${number(state.fillable)}`}` : chosen ? "No jobs here with that way to apply." : EMPTY[state.view];
   $("#jobs").replaceChildren(...state.jobs.map((j) => {
     const button = el("button", { type: "button", onclick: () => select(j.id) },
       el("strong", { textContent: j.title }),
-      el("span", { className: "meta", textContent: `${j.company} · ${places(j.locations, 2)}` }),
+      el("span", { className: "row" }, el("span", { className: "meta", textContent: `${j.company} · ${places(j.locations, 2)}` }), fillsTag(j)),
       el("span", { className: "row" },
         el("span", { className: `verdict ${j.verdict}`, textContent: j.verdict === "no" ? (j.fit != null ? "Claude: doesn't qualify" : j.notes[0]) : fitLabel(j) + (j.status === "hidden" ? "Hidden by you" : verdictLabel(j)) }),
         el("span", { className: "muted", textContent: `${TYPES[j.type]}${j.postedAt ? ` · ${ago(j.postedAt)}` : ""}` })));
@@ -65,9 +80,10 @@ async function select(id) {
     el("h2", { textContent: j.title }),
     el("p", { className: "meta", textContent: `${j.company} · ${places(j.locations, 6)}` }),
     el("p", { className: "meta", textContent: [TYPES[j.type], trackLabel(j.track), j.postedAt && `posted ${ago(j.postedAt)}`, !j.open && "no longer listed"].filter(Boolean).join(" · ") }),
+    el("p", { className: "how" }, fillsTag(j), ` ${fillsWhy(j)}`),
     el("div", { className: "actions" },
       el("a", { className: "primary", href: j.url, target: "_blank", rel: "noopener noreferrer", textContent: "Open posting" }),
-      j.hasDescription ? el("button", { type: "button", textContent: "Apply to this one", onclick: () => applyToJob({ jobId: id, title: j.title, company: j.company }).then(() => showView("apply"), report) }) : null,
+      j.hasDescription && j.fills !== "you" ? el("button", { type: "button", textContent: "Apply to this one", onclick: () => applyToJob({ jobId: id, title: j.title, company: j.company }).then(() => showView("apply"), report) }) : null,
       j.status === "saved" ? el("button", { type: "button", textContent: "Remove from saved", onclick: set("new") }) : el("button", { type: "button", textContent: "Save", onclick: set("saved") }),
       j.status === "hidden" ? el("button", { type: "button", textContent: "Unhide", onclick: set("new") }) : el("button", { type: "button", textContent: "Hide", onclick: set("hidden") })),
     el("strong", { className: `verdict ${j.verdict}`, textContent: fitLabel(j) + verdictLabel(j) }),
@@ -143,7 +159,8 @@ async function refresh() {
   for (const b of document.querySelectorAll("#tabs button")) if (b.dataset.view !== "apply") b.querySelector("span").textContent = number(s.counts[b.dataset.view]);
   const track = $("#filters [name=track]");
   if (track.options.length === 1) track.append(...s.tracks.map((t) => el("option", { value: t.id, textContent: t.label })));
-  const labels = { check: "Check for jobs", read: `Read descriptions (${number(s.counts.unread)})`, score: `Score with Claude (${number(s.counts.unscored)})` };
+  state.unscored = s.counts.unscored;
+  const labels = { check: "Check for jobs", read: `Read descriptions (${number(s.counts.unread)})`, score: scoreLabel() };
   for (const b of document.querySelectorAll("[data-task]")) {
     const task = b.dataset.task;
     b.disabled = s.progress.running || (task === "read" && !s.counts.unread) || (task === "score" && !s.counts.unscored);
@@ -197,9 +214,15 @@ $("#more").addEventListener("click", () => loadJobs({ append: true }).catch(repo
 for (const b of document.querySelectorAll("[data-task]")) {
   b.addEventListener("click", async () => {
     b.disabled = true;
-    try { await api(`/api/${b.dataset.task}`, {}); state.running = true; await tick(); } catch (err) { report(err); }
+    try { await api(`/api/${b.dataset.task}`, b.dataset.task === "score" ? { count: scoreMany() } : {}); state.running = true; await tick(); } catch (err) { report(err); }
   });
 }
+$("#score-many").value = scoreMany() ?? "";
+$("#score-many").addEventListener("input", (e) => {
+  const n = Math.floor(Number(e.target.value));
+  if (n > 0) localStorage.setItem("score-many", String(n)); else localStorage.removeItem("score-many");
+  if (!state.running) $("[data-task=score]").textContent = scoreLabel();
+});
 $("#stop").addEventListener("click", () => api("/api/stop", {}).catch(report));
 showView(PAGES.find((p) => location.hash === `#${p}`) ?? "best");
 tick();

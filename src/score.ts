@@ -71,12 +71,12 @@ export function readFits(data: unknown, ids: number[]): Map<number, Fit> {
   return out;
 }
 
-export interface ScoreOptions { store: Store; ask: AskClaude; progress: Progress; settings: ScoreSettings; resume: string; stop: AbortSignal; jobs?: ScoreJob[]; workers?: number }
+export interface ScoreOptions { store: Store; ask: AskClaude; progress: Progress; settings: ScoreSettings; resume: string; stop: AbortSignal; jobs?: ScoreJob[]; /** The most to score this time. */ limit?: number | null; workers?: number }
 
 export async function scoreJobs(o: ScoreOptions): Promise<ClaudeUsage> {
   const system = systemPrompt(o.resume);
   const room = Math.max(0, o.settings.maxJobsPerDay - o.store.scoredSince(Date.now() - 86_400_000));
-  const jobs = (o.jobs ?? o.store.jobsToScore((d) => fitKey(system, d))).slice(0, o.jobs ? undefined : room);
+  const jobs = (o.jobs ?? o.store.jobsToScore((d) => fitKey(system, d))).slice(0, o.jobs ? undefined : Math.min(room, o.limit ?? room));
   const s = newStage(o.progress, "Scoring with Claude", jobs.length);
   const total: ClaudeUsage = { inputTokens: 0, cachedTokens: 0, outputTokens: 0, listPriceUsd: 0 };
   const count = { yes: 0, maybe: 0, no: 0 };

@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import { chromium, type BrowserContext, type Frame, type Locator, type Page } from "playwright-core";
 import { asksPay, payAnswer, withPay } from "./pay.ts";
 import { addEntries, backToQuestions, closeLists, emptyUpload, entryAnswer, fillWidget, isSkills, isWorkday, OPTION, positions, relevantSkills, READ_WORKDAY, readRules, saveAndContinue, settle, stepNow, stepOf, workdayAllows, workdayApplyUrl, type Step } from "./workday.ts";
-import { askAnswers, asksApplied, asksNoAi, markFollowUps, asksOwnDraft, asksWhy, isAgreement, isPersonal, pickOption, refuses, ruleAnswer, saysMore, wrongStatus, type Plan, MAJOR } from "./answers.ts";
+import { askAnswers, asksApplied, asksNoAi, markFollowUps, asksOwnDraft, asksWhy, extraTerms, isAgreement, isPersonal, pickOption, refuses, ruleAnswer, saysMore, wrongStatus, type Plan, MAJOR } from "./answers.ts";
 import { startAnswer, startDate, enrolledIn, home, loadDetails, saveDetails, type Details } from "./applicant.ts";
 import { isGuest, openForSignIn, openReset, openSignIn, openVerification, SavedPassword, signIn } from "./account.ts";
 import { fileKind, hideContact, holdsBoth, mayMatch, textAround, unclear, workOut, type Clue, type Stuck } from "./backup.ts";
@@ -16,6 +16,7 @@ import { fullHeading, sources, type DocumentKind, type Documents } from "./docum
 import { READ_FORM, type Field } from "./forms.ts";
 import { interpretPage } from "./pages.ts";
 import type { Preferences } from "./preferences.ts";
+import { robotsAllow } from "./robots.ts";
 import { loadResume } from "./resume.ts";
 import { companyKey, titleKey } from "./text.ts";
 import { tooOld } from "./evaluate.ts";
@@ -33,12 +34,17 @@ export interface Live {
 }
 const idle = (): Live => ({ running: false, step: "", note: "", waitingUntil: null, job: null, resume: [], letter: [], fields: [], prepared: 0, batch: null });
 
-/** The address of the application form itself, for the three services whose forms the app knows. */
+/** Eightfold runs the careers pages of many large employers. Its form is a single page, and most don't want an account. */
+export const isEightfold = (url: string): boolean => /^https:\/\/[\w-]+\.eightfold\.ai(?:\/|$)/i.test(url);
+
+/** The address of the application form itself, for the services whose forms the app knows. */
 export function formUrl(url: string): string {
   const u = new URL(url);
   const path = u.pathname.replace(/\/+$/, "");
   if (u.hostname.endsWith("lever.co") && !path.endsWith("/apply")) u.pathname = `${path}/apply`;
   if (u.hostname.endsWith("ashbyhq.com")) { u.pathname = path.endsWith("/application") ? path : `${path}/application`; u.searchParams.delete("embed"); }
+  const eightfold = isEightfold(url) && /^\/careers\/job\/(\d+)/.exec(path)?.[1];
+  if (eightfold) return `${u.origin}/careers/apply?pid=${eightfold}`;
   return u.href;
 }
 
@@ -85,7 +91,7 @@ const isGone = async (page: Page, said: unknown): Promise<boolean> => {
 };
 
 /** An application form that has been opened and looked over, but not filled in. */
-interface Opened { page: Page; url: string; status: number; frame: Frame | null; /** The employer wants your own first draft. */ own: boolean; /** What the employer says about not using AI. */ noAi: string | null }
+interface Opened { page: Page; url: string; status: number; frame: Frame | null; /** The employer wants your own first draft. */ own: boolean; /** What the employer says about not using AI. */ noAi: string | null; /** Why the form was left alone, and whether that goes for the employer's other jobs too. */ refused?: { why: string; always: boolean } }
 
 /**
  * On macOS, Playwright gives Chrome a stand-in keychain, so sign-ins made in normal Chrome (Connect Gmail) can't be
@@ -188,8 +194,12 @@ export function createApplier(o: ApplierOptions) {
     return null;
   };
   const read = (frame: Frame) => frame.evaluate(isWorkday(frame.url()) ? READ_WORKDAY : READ_FORM) as Promise<Field[]>;
-  const options = async (frame: Frame, waitMs: number): Promise<string[]> => {
-    const list = frame.locator(CHOICE);
+  /** The choices of one menu. Eightfold names them after their box, so another menu that's still open can't be taken for it. */
+  const choicesOf = async (frame: Frame, box: Locator): Promise<Locator> => {
+    const own = isEightfold(frame.url()) ? await box.getAttribute("aria-controls", { timeout: 1000 }).catch(() => null) : null;
+    return frame.locator(own ? `[id^="${own}-option-"]:visible` : CHOICE);
+  };
+  const options = async (frame: Frame, waitMs: number, list = frame.locator(CHOICE)): Promise<string[]> => {
     for (let t = 0; t < waitMs; t += 150) { if (await list.count()) break; await sleep(150); }
     return (await list.allInnerTexts()).map((s) => s.replace(/\s+/g, " ").trim());
   };
@@ -213,16 +223,19 @@ export function createApplier(o: ApplierOptions) {
       // Typed key by key: some search boxes ignore text that appears all at once.
       await box.fill("");
       if (search) await box.pressSequentially(search, { delay: 20 });
-      let list = await options(frame, !search ? 900 : isMajor && search === "Electrical" ? 1200 : 3500);
+      const menu = await choicesOf(frame, box);
+      let list = await options(frame, !search ? 900 : isMajor && search === "Electrical" ? 1200 : 3500, menu);
       // The list from before the search can stay up while the results load.
-      for (let t = 0; isMajor && list.length && !pickOption(list, wanted, loose) && t < 900; t += 150) { await sleep(150); list = await options(frame, 0); }
+      for (let t = 0; isMajor && list.length && !pickOption(list, wanted, loose) && t < 900; t += 150) { await sleep(150); list = await options(frame, 0, menu); }
       const o = pickOption(list, wanted, loose) ?? (isPlace && search ? list.find((x) => samePlace(x, search)) ?? null : null);
       if (o && wrongStatus(o)) break;
       if (o) {
         // Results can still be arriving, so make sure this is the same option before clicking it.
-        const at = frame.locator(CHOICE).nth(list.indexOf(o));
+        const at = menu.nth(list.indexOf(o));
         if ((await at.innerText()).replace(/\s+/g, " ").trim() !== o) continue;
         await at.click({ timeout: 2500 }).catch(() => press(at));
+        // What the box says now is what would be sent, so that is what counts.
+        if (isEightfold(frame.url())) { await sleep(150); if ((await box.inputValue()).replace(/\s+/g, " ").trim() !== o) continue; }
         return o;
       }
     }
@@ -426,11 +439,67 @@ export function createApplier(o: ApplierOptions) {
   /** What a dropdown offers, read by opening it for a moment. */
   const listed = async (frame: Frame, f: Field): Promise<string[]> => {
     if (f.widget) await closeLists(frame);
-    await frame.locator(`[data-jc="${f.id}"]`).click();
-    const list = (await options(frame, 1200)).filter((x) => x && !/^(?:select one|no (?:items|options|results))/i.test(x));
+    const box = frame.locator(`[data-jc="${f.id}"]`);
+    // A menu that can't be opened is one question left without its choices, not a reason to give up on the whole form.
+    if (isEightfold(frame.url())) await box.click({ timeout: 2500 }).catch(() => press(box)).catch(() => {});
+    else await box.click();
+    const list = (await options(frame, 1200, await choicesOf(frame, box))).filter((x) => x && !/^(?:select one|no (?:items|options|results))/i.test(x));
     if (f.widget) await frame.page().keyboard.press("Escape");
-    else await frame.locator(`[data-jc="${f.id}"]`).press("Escape");
+    else await box.press("Escape");
     return list;
+  };
+
+  /** Eightfold fills in boxes from the resume a little after it's uploaded. This waits for that, so it can't replace an answer later. */
+  const readIn = async (frame: Frame): Promise<void> => {
+    const filled = (): Promise<string> => frame.evaluate(`[...document.querySelectorAll("input, textarea")].filter((e) => !["file", "radio", "checkbox", "hidden"].includes(e.type)).map((e) => e.value).join("|")`).then(String, () => "");
+    let last = await filled();
+    let changed = false;
+    for (let t = 0, same = 0; t < (o.pauseMs === undefined ? 12_000 : 3000) && !(changed && same >= 6); t += 250) {
+      await sleep(250);
+      const now = await filled();
+      if (now === last) { same++; continue; }
+      [last, changed, same] = [now, true, 0];
+    }
+  };
+
+  /**
+   * Attaches your resume on Eightfold. The page only takes it once the employer's terms are accepted, in a box that covers
+   * the form. Ordinary privacy terms are accepted like the other required ones. Returns what was accepted, and why the
+   * resume was left to you if it was.
+   */
+  const attachOnEightfold = async (frame: Frame, f: Field, pdf: { name: string; bytes: Buffer }): Promise<{ accepted: string | null; why: string | null }> => {
+    const boxes = frame.locator('[role="dialog"]:visible, [aria-modal="true"]:visible');
+    // Some employers put a welcome message over the form, and some a summary of what was read from the resume.
+    const clear = async () => { for (const b of await boxes.all()) await b.locator('button[aria-label^="close" i]').first().evaluate((e) => (e as unknown as { click(): void }).click(), undefined, { timeout: 500 }).catch(() => {}); };
+    const pageText = (): Promise<string> => frame.evaluate("document.body.innerText").then(String, () => "");
+    await clear();
+    // The site's own reply is what says whether it has the file.
+    let taken: boolean | null = null;
+    void frame.page().waitForResponse((r) => r.request().method() === "POST" && r.url().includes("/resume_upload"), { timeout: 30_000 }).then((r) => { taken = r.ok(); }, () => { taken = false; });
+    await frame.locator(`[data-jc="${f.id}"]`).setInputFiles({ name: pdf.name, mimeType: "application/pdf", buffer: pdf.bytes });
+    const agree = frame.locator('#confirmUploadResume:visible, [data-test-id="confirm-upload-resume"]:visible').first();
+    let accepted: string | null = null;
+    while (taken === null) {
+      if (stopper.signal.aborted) throw new Error("Stopped");
+      await sleep(250);
+      if (!accepted && await agree.count()) {
+        const terms = boxes.filter({ has: agree }).last();
+        // Parts that are folded away count too.
+        const said = ((await terms.textContent().catch(() => "")) ?? "").replace(/\s+/g, " ");
+        const extra = extraTerms(said);
+        if (extra || !o.prefs().apply.agreeToRequired) {
+          await press(frame.locator('#cancelUploadResume:visible, [data-test-id="cancel-upload-resume"]:visible').first()).catch(() => clear());
+          return { accepted, why: `Attach your resume yourself. To take it, this employer asks you to agree to ${extra ? `terms that include ${extra}` : "its privacy terms"}. Check the answers again afterwards, because the page fills some in from the resume` };
+        }
+        for (const b of await terms.locator('input[type="checkbox"]').all()) if (await b.isChecked()) await press(b);
+        accepted = (await terms.getByRole("heading").first().innerText({ timeout: 500 }).catch(() => "")).trim() || "Privacy terms";
+        await press(agree);
+      }
+    }
+    if (taken) await readIn(frame);
+    await clear();
+    const now = await pageText();
+    return { accepted, why: taken && now.includes(pdf.name) && !/upload failed/i.test(now) ? null : "Attach your resume yourself. The page didn't take the file from me" };
   };
 
   /** Fills in what's on the page. For a form you finish by hand, it only works out what would go in. */
@@ -444,7 +513,7 @@ export function createApplier(o: ApplierOptions) {
     const needs: Need[] = noAi ? [{ label: "This employer asks applicants not to use AI", why: noAi }] : [];
     const handled = new Set<string>();
     const workday = isWorkday(frame.url());
-    const name = (f: Field) => `${f.section ? `${f.section}: ` : ""}${f.label}`.replace(/\s*[*✱]\s*/g, " ").trim().slice(0, 200).concat(f.options.some((o) => /consent/i.test(o)) && !/consent/i.test(f.label) ? `: ${f.options[0]}` : "") || "Unlabelled question";
+    const name = (f: Field) => `${f.section ? `${f.section}: ` : ""}${f.label}`.replace(/\s*[*✱]\s*/g, " ").trim().replace(/^(.{3,}) \1$/, "$1").slice(0, 200).concat(f.options.some((o) => /consent/i.test(o)) && !/consent/i.test(f.label) ? `: ${f.options[0]}` : "") || "Unlabelled question";
     const shown = new Set<string>();
     const show = (f: Field, answer: string, yours: boolean) => { shown.add(name(f)); live.fields.push({ label: name(f), answer, yours }); };
 
@@ -491,6 +560,13 @@ export function createApplier(o: ApplierOptions) {
       const kind = fileKind(f.label) ?? fileClues.get(f.id)?.file ?? null;
       const pdf = kind === "transcript" ? transcript() : kind && !noAi && !(own && kind === "letter") ? o.documents.pdf(job.id, kind) : null;
       if (!pdf) { if (f.required || kind === "resume") { needs.push({ label: name(f), why: kind === "transcript" ? "Attach your transcript. Save it as transcript.pdf in the project folder and I'll attach it from now on" : "Attach this file yourself" }); show(f, "", true); } continue; }
+      if (kind === "resume" && isEightfold(job.url)) {
+        const { accepted, why } = await attachOnEightfold(frame, f, pdf);
+        if (accepted) agreed.push(accepted);
+        if (why) needs.push({ label: name(f), why });
+        show(f, why ? "" : pdf.name, why !== null);
+        continue;
+      }
       if (!hand) await frame.locator(`[data-jc="${f.id}"]`).setInputFiles({ name: pdf.name, mimeType: "application/pdf", buffer: pdf.bytes });
       show(f, pdf.name, false);
       if (!fileKind(f.label)) guessed.push(`${name(f)} (${pdf.name})`);
@@ -598,9 +674,19 @@ export function createApplier(o: ApplierOptions) {
   const openForm = async (job: ApplyJob, page: Page): Promise<Opened> => {
     try {
       const url = formUrl(job.url);
+      if (isEightfold(url)) {
+        const rules = await readRules(page, new URL(url).origin);
+        const refused = rules === null ? { why: "I couldn't check this employer's rules for programs. Try again later", always: false } : robotsAllow(rules, url.slice(new URL(url).origin.length)) ? undefined : { why: "This employer doesn't allow programs on its careers site, so apply from your own browser", always: true };
+        if (refused) { if (page.isClosed()) throw new TabClosed(); return { page, url, status: 0, frame: null, own: false, noAi: null, refused }; }
+      }
       const res = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
       const status = res?.status() ?? 0;
-      const frame = status < 400 ? await findForm(page) : null;
+      // Some employers send you on to a site of their own, which has rules of its own.
+      const moved = () => isEightfold(url) && !isEightfold(page.url());
+      const frame = status < 400 && !moved() ? await findForm(page) : null;
+      if (moved()) return { page, url, status, frame: null, own: false, noAi: null, refused: { why: "This employer's form is on its own site, so apply from your own browser", always: true } };
+      // A posting that's gone sends you to the list of jobs, which has a place for a resume too. That isn't this job's form.
+      if (isEightfold(url) && !/\/careers\/apply\b/.test(new URL(page.url()).pathname)) return { page, url, status, frame: null, own: false, noAi: null, refused: { why: "Their site went to its list of jobs instead of this form, which usually means the posting has closed", always: false } };
       if (!frame) return { page, url, status, frame, own: false, noAi: null };
       const first = await read(frame);
       const labels = first.map((f) => `${f.label}\n${f.help ?? ""}\n${f.options.join("\n")}`).join("\n");
@@ -650,13 +736,15 @@ export function createApplier(o: ApplierOptions) {
     const hand = byHand(job.url);
     Object.assign(live, { job: { id: job.id, title: job.title, company: job.company, byHand: hand }, step: "Opening the application", resume: [], letter: [], fields: [] });
     tabs.get(job.id)?.close().catch(() => {});
-    const { page, url, status, frame, own, noAi } = (await takeAhead(job.id)) ?? (await openForm(job, hand ? await tabBehind(await browser()) : await (await browser()).newPage()));
+    const { page, url, status, frame, own, noAi, refused } = (await takeAhead(job.id)) ?? (await openForm(job, hand ? await tabBehind(await browser()) : await (await browser()).newPage()));
     try {
       if (!frame) {
         const text = await page.locator("body").innerText().catch(() => "");
-        const seen = interpretPage({ status, frames: [{ title: await page.title(), text, ld: [] }] }, job.title).kind;
+        const wall = isEightfold(url) && /create an account|sign in (?:using|with)/i.test(text);
+        if (wall || refused?.always) o.store.leaveToYou(new URL(url).hostname);
+        const seen = refused || wall ? "other" : interpretPage({ status, frames: [{ title: await page.title(), text, ld: [] }] }, job.title).kind;
         if (seen === "closed") o.store.closeJob(job.id);
-        o.store.saveApplication(job.id, { state: "failed", url, needs: [], note: seen === "closed" ? "The posting has closed" : seen === "blocked" ? "The site refused, so apply from your own browser" : "I couldn't find a form on this page" }, Date.now());
+        o.store.saveApplication(job.id, { state: "failed", url, needs: [], note: refused?.why ?? (wall ? "This employer wants you to sign in before it shows the form, so apply from your own browser" : seen === "closed" ? "The posting has closed" : seen === "blocked" ? "The site refused, so apply from your own browser" : "I couldn't find a form on this page") }, Date.now());
         await page.close();
         return;
       }
@@ -925,7 +1013,7 @@ export function createApplier(o: ApplierOptions) {
       }
       const id = wanted.shift();
       const job = id ? o.store.applyJob(id) : bestLeft();
-      if (!job) { live.step = id ? "That job's form isn't one I can fill yet" : "Done: every posting I can fill has been prepared"; if (id) continue; break; }
+      if (!job) { live.step = id ? "That job's form isn't one I can fill yet" : "Done: there are no more Best matches or saved jobs that I can fill in"; if (id) continue; break; }
       began = Date.now();
       if (!id) picked.add(job.id);
       try {

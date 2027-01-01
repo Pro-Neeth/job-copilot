@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS postings (
 CREATE INDEX IF NOT EXISTS postings_identity ON postings(identity);
 CREATE INDEX IF NOT EXISTS postings_board ON postings(board);
 CREATE INDEX IF NOT EXISTS postings_job ON postings(job_id);
+CREATE TABLE IF NOT EXISTS left_to_you (host TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS boards (
   id TEXT PRIMARY KEY, ats TEXT NOT NULL, token TEXT NOT NULL, company TEXT NOT NULL,
   last_ok INTEGER, failures INTEGER NOT NULL DEFAULT 0, next_check INTEGER NOT NULL DEFAULT 0
@@ -78,14 +79,18 @@ export interface Application { state: ApplicationState; url: string; needs: Need
 export interface UnreadJob { id: number; title: string; company: string; url: string }
 export interface ScoreJob { id: number; title: string; company: string; locations: string[]; description: string }
 
+/** Who fills in a job's form: the app, you with answers the app wrote, or you alone. "stuck" is one the app tried and couldn't do. */
+export type Fills = "app" | "answers" | "you" | "stuck";
+
 export interface JobRow {
   id: number; company: string; title: string; locations: string[]; track: string; type: JobType; verdict: string;
   notes: string[]; score: number; postedAt: number | null; firstSeen: number; status: Status;
   url: string; sources: string[]; open: boolean; hasDescription: boolean;
   /** Claude's judgment, once the job has been scored. */
   fit: number | null; fitReason: string | null; missing: string[];
+  fills: Fills;
 }
-export interface JobQuery { view: View; track?: string; type?: string; onlyYes?: boolean; newSince?: number; search?: string; limit: number; offset: number }
+export interface JobQuery { view: View; track?: string; type?: string; onlyYes?: boolean; fills?: Exclude<Fills, "stuck">; newSince?: number; search?: string; limit: number; offset: number }
 
 type Row = Record<string, string | number | null>;
 const list = (v: unknown): string[] => JSON.parse(String(v ?? "[]")) as string[];
@@ -109,6 +114,13 @@ const BEST_URL = `(SELECT p.url FROM postings p WHERE p.job_id = j.id ORDER BY (
  */
 const POSTED = `COALESCE((SELECT MAX(first) FROM (SELECT MIN(p.posted_at) AS first FROM postings p
   WHERE p.job_id = j.id AND p.live = 1 AND p.closed_by_board = 0 AND p.identity IS NOT NULL GROUP BY p.identity)), j.posted_at)`;
+
+/** Postings with a form the app can open. Employers on Workday can be narrowed to the ones you've signed in to. */
+const formsOf = (anyWorkday: boolean): string => `FROM postings p WHERE p.job_id = j.id AND p.closed_by_board = 0 AND (p.url LIKE 'https://%greenhouse.io/%/jobs/%' OR p.url LIKE 'https://jobs.%lever.co/%'
+  OR p.url LIKE 'https://jobs.ashbyhq.com/%' OR (p.url LIKE 'https://%.eightfold.ai/careers/job/%' AND NOT EXISTS (SELECT 1 FROM left_to_you y WHERE p.url LIKE 'https://' || y.host || '/%')) OR ${anyWorkday ? "p.url LIKE 'https://%.myworkdayjobs.com/%'" : "EXISTS (SELECT 1 FROM signins s WHERE p.url LIKE 'https://' || s.host || '/%')"})`;
+const FIRST_FORM = "ORDER BY p.url LIKE '%.myworkdayjobs.com/%' LIMIT 1";
+const FILLS = `(CASE WHEN EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id AND a.state = 'failed') THEN 'stuck'
+  ELSE COALESCE((SELECT CASE WHEN p.url LIKE 'https://jobs.%lever.co/%' THEN 'answers' ELSE 'app' END ${formsOf(true)} ${FIRST_FORM}), 'you') END)`;
 
 const ACTIVE = `j.status = 'new' AND ${LIVE}`;
 const IN_VIEW = {
@@ -275,11 +287,12 @@ export class Store {
   addOlderAccount(host: string): void { this.db.prepare("INSERT OR IGNORE INTO older_accounts (host) VALUES (?)").run(host); }
   hadAccount(host: string): boolean { return this.db.prepare("SELECT 1 FROM older_accounts WHERE host = ?").get(host) !== undefined; }
   hasSignIn(host: string): boolean { return this.db.prepare("SELECT 1 FROM signins WHERE host = ?").get(host) !== undefined; }
+  /** Remembers an employer whose form the app can't use, so its other jobs are left to you as well. */
+  leaveToYou(host: string): void { this.db.prepare("INSERT OR IGNORE INTO left_to_you (host) VALUES (?)").run(host); }
   addSignIn(host: string): void { this.db.prepare("INSERT OR IGNORE INTO signins (host) VALUES (?)").run(host); }
   private applyRows(where: string, anyWorkday: boolean, ...args: number[]): ApplyJob[] {
-    const workday = anyWorkday ? "p.url LIKE 'https://%.myworkdayjobs.com/%'" : "EXISTS (SELECT 1 FROM signins s WHERE p.url LIKE 'https://' || s.host || '/%')";
-    const form = `FROM postings p WHERE p.job_id = j.id AND p.closed_by_board = 0 AND (p.url LIKE 'https://%greenhouse.io/%/jobs/%' OR p.url LIKE 'https://jobs.%lever.co/%' OR p.url LIKE 'https://jobs.ashbyhq.com/%' OR ${workday})`;
-    return (this.db.prepare(`SELECT j.id, j.title, j.company, j.description, j.pay, j.type, j.locations, (SELECT p.url ${form} ORDER BY p.url LIKE '%.myworkdayjobs.com/%' LIMIT 1) AS url FROM jobs j
+    const form = formsOf(anyWorkday);
+    return (this.db.prepare(`SELECT j.id, j.title, j.company, j.description, j.pay, j.type, j.locations, (SELECT p.url ${form} ${FIRST_FORM}) AS url FROM jobs j
       WHERE ${where} AND j.description IS NOT NULL AND EXISTS (SELECT 1 ${form}) ORDER BY j.status = 'saved' DESC, ${RANK} DESC, j.id`).all(...args) as Row[]).map((r) => ({ ...r, locations: JSON.parse(r.locations as string) as string[] }) as unknown as ApplyJob);
   }
   saveApplication(jobId: number, a: Application, now: number): void {
@@ -356,7 +369,8 @@ export class Store {
     return ((this.db.prepare("SELECT MAX(finished_at) AS t FROM runs WHERE boards >= ? AND json_extract(summary, '$.error') IS NULL").get(boards ? 1 : 0) as Row).t as number) ?? null;
   }
 
-  jobs(q: JobQuery): { total: number; jobs: JobRow[] } {
+  /** One page of a list, with how many jobs it has in all and how many of those the app can fill in. */
+  jobs(q: JobQuery): { total: number; fillable: number; jobs: JobRow[] } {
     const where: string[] = [];
     const args: (string | number)[] = [];
     if (q.view === "saved") where.push("j.status = 'saved'");
@@ -365,21 +379,22 @@ export class Store {
     if (q.track) { where.push("j.track = ?"); args.push(q.track); }
     if (q.type) { where.push("j.type = ?"); args.push(q.type); }
     if (q.onlyYes) where.push(`${VERDICT} = 'yes'`);
+    if (q.fills) where.push(`${FILLS} IN (${q.fills === "you" ? "'you', 'stuck'" : `'${q.fills}'`})`);
     if (q.newSince) { where.push(`COALESCE(${POSTED}, j.first_seen) >= ?`); args.push(q.newSince); }
     for (const word of (q.search ?? "").toLowerCase().split(/\s+/).filter(Boolean).slice(0, 6)) {
       where.push("instr(lower(j.title || ' ' || j.company || ' ' || j.locations), ?) > 0");
       args.push(word);
     }
     const from = `FROM jobs j WHERE ${where.join(" AND ")}`;
-    const total = (this.db.prepare(`SELECT COUNT(*) AS n ${from}`).get(...args) as Row).n as number;
-    const rows = this.db.prepare(`SELECT j.*, ${POSTED} AS posted, ${BEST_URL} AS url, ${LIVE} AS is_open, ${VERDICT} AS shown_verdict,
+    const all = this.db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(${FILLS} = 'app'), 0) AS fillable ${from}`).get(...args) as Row;
+    const rows = this.db.prepare(`SELECT j.*, ${POSTED} AS posted, ${BEST_URL} AS url, ${LIVE} AS is_open, ${VERDICT} AS shown_verdict, ${FILLS} AS fills,
       (SELECT json_group_array(DISTINCT p.source) FROM postings p WHERE p.job_id = j.id) AS sources
       ${from} ORDER BY ${RANK} DESC, COALESCE(j.posted_at, j.first_seen) DESC, j.id LIMIT ? OFFSET ?`).all(...args, q.limit, q.offset) as Row[];
-    return { total, jobs: rows.map(toJobRow) };
+    return { total: all.n as number, fillable: all.fillable as number, jobs: rows.map(toJobRow) };
   }
 
   job(id: number): (JobRow & { description: string | null }) | null {
-    const r = this.db.prepare(`SELECT j.*, ${POSTED} AS posted, ${BEST_URL} AS url, ${LIVE} AS is_open, ${VERDICT} AS shown_verdict,
+    const r = this.db.prepare(`SELECT j.*, ${POSTED} AS posted, ${BEST_URL} AS url, ${LIVE} AS is_open, ${VERDICT} AS shown_verdict, ${FILLS} AS fills,
       (SELECT json_group_array(DISTINCT p.source) FROM postings p WHERE p.job_id = j.id) AS sources FROM jobs j WHERE j.id = ?`).get(id) as Row | undefined;
     return r ? { ...toJobRow(r), description: r.description as string | null } : null;
   }
@@ -423,6 +438,6 @@ function toJobRow(r: Row): JobRow {
     type: r.type as JobType, verdict: r.shown_verdict as Verdict, notes: list(r.notes), score: r.score as number, postedAt: r.posted as number | null,
     firstSeen: r.first_seen as number, status: r.status as Status, url: r.url as string,
     sources: list(r.sources), open: r.is_open === 1, hasDescription: r.description !== null,
-    fit: r.fit as number | null, fitReason: r.fit_reason as string | null, missing: list(r.fit_missing),
+    fit: r.fit as number | null, fitReason: r.fit_reason as string | null, missing: list(r.fit_missing), fills: r.fills as Fills,
   };
 }

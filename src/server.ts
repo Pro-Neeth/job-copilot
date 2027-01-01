@@ -10,8 +10,8 @@ export interface App {
   store: Store;
   progress: Progress;
   tracks: () => { id: string; label: string }[];
-  /** Starts a task; false if one is already running. */
-  start: (kind: TaskKind) => boolean;
+  /** Starts a task, with how many jobs to score if you set that; false if one is already running. */
+  start: (kind: TaskKind, count?: number | null) => boolean;
   stop: () => void;
   documents: Documents;
   applier: Applier;
@@ -98,7 +98,11 @@ async function handle(app: App, req: IncomingMessage, res: ServerResponse): Prom
     // Browsers won't let another site send this header without permission, which is never given.
     if (req.headers["x-job-copilot"] !== "1") return send(res, 403, { error: "Not allowed" });
     const task = /^\/api\/(check|read|score)$/.exec(url.pathname)?.[1] as TaskKind | undefined;
-    if (task) return app.start(task) ? send(res, 202, { started: true }) : send(res, 409, { error: "Something is already running" });
+    if (task) {
+      const count = task === "score" ? ((await readJson(req)) as { count?: unknown } | null)?.count : null;
+      if (count != null && !(Number.isInteger(count) && (count as number) > 0)) return send(res, 400, { error: "Set how many to score as a whole number, or leave it blank for all of them" });
+      return app.start(task, (count as number | undefined) ?? null) ? send(res, 202, { started: true }) : send(res, 409, { error: "Something is already running" });
+    }
     if (url.pathname === "/api/stop") {
       app.stop();
       return send(res, 202, { stopping: true });
@@ -167,8 +171,10 @@ function readQuery(p: URLSearchParams): JobQuery | null {
     return Number.isInteger(n) && n >= 0 ? Math.min(n, max) : fallback;
   };
   const days = whole("days", 0, 365);
+  const fills = p.get("fills") || undefined;
+  if (fills && !["app", "answers", "you"].includes(fills)) return null;
   return {
-    view, track: p.get("track") || undefined, type: p.get("type") || undefined, onlyYes: p.get("yes") === "1",
+    view, track: p.get("track") || undefined, type: p.get("type") || undefined, onlyYes: p.get("yes") === "1", fills: fills as JobQuery["fills"],
     newSince: days ? Date.now() - days * 86_400_000 : undefined, search: p.get("q") ?? undefined,
     limit: whole("limit", 50, 200), offset: whole("offset", 0, 1_000_000),
   };

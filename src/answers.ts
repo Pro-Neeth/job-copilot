@@ -96,6 +96,13 @@ export function askForPeople(f: Field): Plan {
   const o = f.options.find((x) => BY_PEOPLE.test(x) && !/\b(?:do not|don['’]t) (?:want|wish) to opt/i.test(x));
   return o ? { use: [o] } : null;
 }
+/**
+ * Why an employer's terms for taking a resume are left to you: they ask for more than privacy terms do. Null when they're
+ * ordinary ones. Emails about jobs are something you always turn down, and here there is no way to say no to them.
+ */
+export const extraTerms = (terms: string): string | null =>
+  /\b(?:recommendations?|opportunit\w+|openings?|alerts?|newsletters?|marketing|promotion\w*)\b[^.]{0,80}\b(?:e-?mails?|sms|texts?)\b|\b(?:e-?mails?|sms|texts?)\b[^.]{0,80}\b(?:recommendations?|opportunit\w+|openings?|alerts?|newsletters?|marketing|promotion\w*)\b/i.test(terms) ? "emails about jobs"
+    : /\bbackground (?:check|investigation|screen)/i.test(terms) ? "a background check" : null;
 /** True for an answer that turns something down. */
 export const refuses = REFUSES;
 // "I have read this" is part of agreeing. "I have five years of experience" is a claim about you.
@@ -203,6 +210,7 @@ export function ruleAnswer(f: Field, d: Details, r: MasterResume, sign = false, 
   const lastSpring = `spring (?:of )?${r.education.graduation.match(/\b20\d\d\b/)?.[0] ?? "2027"}`;
   if (new RegExp(`\\b${lastSpring}\\b`, "i").test(l) && /confirm|acknowledg|availab|\bable\b|commit/i.test(l) && !/graduat/i.test(l)) return { leave: "This is for the spring, while you're still in school. Check the dates before you agree" };
   if (isAgreement(f)) return sign ? agree(f, d, c.name ?? "") : { leave: BY_YOU };
+  if (f.kind === "checkboxes" && !f.required && /\bsave my (?:answers|information|details)\b/i.test(`${l} ${f.options.join(" ")}`)) return { use: [] };
   if (/pronunciation|phonetic|pronounce/i.test(l)) return f.required ? { leave: "Only you know how to spell this out" } : { use: [] };
 
   if ((f.kind === "text" || f.kind === "longtext") && /(?:^\W*(?:please )?(?:provide|enter|list|share|what is)\b.{0,20}\b(?:permanent|home|current|mailing|residential|street|full) (?:\w+ )?address\b|\b(?:enter|provide|type) your (?:\w+[ \/]){0,3}address\b)/i.test(l) && !/e-?mail/i.test(l)) return home(d).full ? { use: [home(d).full] } : given("address");
@@ -214,6 +222,7 @@ export function ruleAnswer(f: Field, d: Details, r: MasterResume, sign = false, 
     if (/preferred (?:first )?name|middle name|nickname|twitter|^other website|previous name/i.test(l)) return f.required ? { use: [first] } : { use: [] };
     if (/^(?:please )?(?:state |enter |provide |type )?(?:your |full |legal )*name\b/i.test(l)) return { use: [c.name ?? ""] };
     if (/e-?mail/i.test(l)) return { use: [c.email ?? ""] };
+    if (/\bcountry code\b/i.test(l) && f.kind !== "text") return { use: ["(+1) United States of America", "United States of America", "United States", "United States +1", "+1"] };
     if (/^country/i.test(l)) return { use: ["United States", "United States of America", "USA", "United States of America (+1)"] };
     // You turn down texts, so email is how to reach you.
     if (/(?:prefer\w*|best) (?:method|way|mode|means|form|type)?(?: of| to)?\s*(?:be )?(?:contact|communicat|reach)|(?:contact|communication) (?:method|preference)/i.test(l) && !/consent|agree/i.test(l)) return { use: ["Email", "E-mail", "By email", "Email address"] };
@@ -228,7 +237,7 @@ export function ruleAnswer(f: Field, d: Details, r: MasterResume, sign = false, 
     if (/^degree|degree (?:type|level)/i.test(l)) return { use: ["Bachelor's Degree", "Bachelors", "Bachelor of Science", "Bachelor's", "BS", "B.S.", "BSc", "Bachelor"] };
     if (/^discipline|^(?:field of study|major)/i.test(l)) return { use: MAJOR };
     const at = home(d);
-    if (/^(?:home |current |your |mailing )*(?:city|town)$/i.test(l) && f.kind === "text" && at.town) return { use: [at.town] };
+    if (/^(?:home |current |your |mailing )*(?:city|town)(?:\W+(?:mandatory|required)\W*)?$/i.test(l) && f.kind === "text" && at.town) return { use: [at.town] };
     if (/^(?:what is )?(?:your |current )*(?:location|city)\b/i.test(l)) return given("city");
     if (/^(?:home |current |your |mailing )*(?:state|province)(?: ?(?:\/|or) ?(?:province|region|territory))?(?: of residence)?$/i.test(l)) return at.state ? { use: [at.state, at.code].filter(Boolean) } : { leave: "Add your city and state under Your details" };
     if (/\b(?:zip|postal)\b/i.test(l) && !/address/i.test(l)) return at.zip ? { use: [at.zip] } : { leave: "Add your ZIP code to your address under Your details" };
@@ -269,8 +278,14 @@ export function ruleAnswer(f: Field, d: Details, r: MasterResume, sign = false, 
   if (yesNo || f.kind === "combobox") {
     // "Can you work without sponsorship?" and "Do you need sponsorship?" have opposite answers.
     if (/without.{0,60}sponsor|not require.{0,30}sponsor/i.test(l)) return { use: ["Yes"] };
+    // A menu of statuses, often after "If yes". "None of the above" there would say the student isn't a citizen.
+    if (!yesNo && !/sponsor/i.test(l) && /\b(?:indicate|select|specify|choose|provide|enter|what is)\b.{0,40}\b(?:visa|immigration|citizenship|work authori[sz]ation) status\b/i.test(l)) return { use: ["A citizen of the U.S.", "U.S. citizen", "US citizen", "Citizen of the United States", "United States citizen", "N/A", "Not applicable"] };
     if (/sponsor|visa/i.test(l)) return { use: ["No"] };
-    if (/(?:authori[sz]ed|eligible|legal(?:ly)? (?:right|able)|permitted).{0,60}work/i.test(l)) return { use: ["Yes"] };
+    // The small print often says who counts as "authorized to work", so only the question itself decides which way round it is.
+    const asked = l.replace(/\([^()]*(?:\([^()]*\)[^()]*)*\)/g, " ");
+    if (/\b(?:requir|need)\w*\b.{0,60}\b(?:assistance|support|help)\b.{0,60}\b(?:work (?:status|permits?|authori[sz]ation)|immigration)\b/i.test(asked)) return { use: ["No"] };
+    if (/(?:authori[sz]ed|eligible|legal(?:ly)? (?:right|able)|permitted).{0,60}work/i.test(asked)) return { use: ["Yes"] };
+    if (/\bdo you have\b.{0,30}\bright to work\b/i.test(asked) && !/\b(?:restrictions?|restricted|limits?|limitations?|limited)\b/i.test(asked)) return { use: ["Yes"] };
     if (/^\W*what is your (?:\w+ )?(?:major|concentration|field of study|discipline)\b/i.test(l) && f.kind !== "longtext") return { use: MAJOR };
     if (/\bdriver['’]?s?['’]? licen[cs]e\b/i.test(l) && !/\b(?:commercial|CDL|number|state of)\b/i.test(l)) return given("license");
     if (yesNo && /\breliable (?:\w+ of )?transport/i.test(l)) return { use: ["Yes"] };
@@ -318,7 +333,7 @@ export function asksConflict(f: Field, l: string): boolean {
   return asked.length > 0 && asked.every((s) => !NOT_CONFLICT.test(s) && (about(s) || (about(l) && /\b(?:any such|such an?|the above|any of these)\b/i.test(s))));
 }
 
-const BOUND = /non-?\s?compet|non-?\s?solicit|non-?\s?disclosure|\bNDAs?\b|restrictive covenant|(?:contractual|employment|legal) (?:restriction|obligation|limitation|agreement)|(?:restrict|prevent|prohibit|limit)\w*[^.?]{0,60}(?:work|employ|accept|perform|join)/i;
+const BOUND = /non-?\s?compet|non-?\s?solicit|non-?\s?disclosure|\bNDAs?\b|restrictive covenant|(?:contractual|employment|legal) (?:restriction|obligation|limitation|agreement)|\b(?:restrict|prevent|prohibit|limit)\w*[^.?]{0,60}(?:work|employ|accept|perform|join)/i;
 /** Questions about past government work that are too long or roundabout for the shorter rule, such as post-government employment rules. */
 const PUBLIC_WORK = /\bpublic institution employment\b|\bemployee of (?:any|a|the) (?:\w+ ){0,3}government\b|\b(?:employed|engaged|worked|served)\b[^?]{0,120}\b(?:federal|state|local)\b[^?]{0,40}\bgovernment\b/i;
 const GOVERNMENT = /\b(?:government|federal|public|state) (?:agenc(?:y|ies)|employees?|officials?|entit(?:y|ies)|organi[sz]ations?|bod(?:y|ies))\b|\bwork(?:ed|ing)? (?:for|in) (?:the |a |any )?(?:u\.?s\.? |federal |state |local )*government|government employ/i;

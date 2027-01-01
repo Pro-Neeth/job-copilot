@@ -13,6 +13,7 @@
     <h1>Job Copilot</h1>
     <p id="last-check" class="muted" role="status"></p>
     <button data-task="read" type="button">Read descriptions</button>
+    <label class="toggle how-many">Jobs to score <input id="score-many" type="number" min="1" step="1" placeholder="All" title="Leave blank for all of them"></label>
     <button data-task="score" type="button">Score with Claude</button>
     <button data-task="check" class="primary" type="button">Check for jobs</button>
     <button id="stop" type="button" hidden>Stop</button>
@@ -44,6 +45,12 @@
       <option value="1">Past day</option>
       <option value="7">Past week</option>
       <option value="30">Past month</option>
+    </select>
+    <select name="fills" aria-label="How to apply">
+      <option value="">Any way to apply</option>
+      <option value="app">App fills it in</option>
+      <option value="answers">Answers to copy</option>
+      <option value="you">Apply yourself</option>
     </select>
     <label class="toggle" id="only-yes"><input type="checkbox" name="yes" value="1"> Meets requirements only</label>
   </form>

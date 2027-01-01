@@ -139,13 +139,40 @@ function howManyBox() {
     if (n > 0) localStorage.setItem("how-many", String(n)); else localStorage.removeItem("how-many");
     startLabel();
   } });
-  return el("label", { className: "toggle how-many" }, "Applications to do each time", box, el("span", { className: "muted", textContent: "Leave blank for all of them" }));
+  return el("label", { className: "toggle how-many" }, "Applications to do each time", box, el("span", { id: "how-many-hint", className: "muted" }));
 }
 let started = false;
-/** The button says how many it will do. */
+/** How many jobs Start applying has left to choose from. */
+let remaining = 0;
+/** The button says how many it will really do, which is fewer than you set when there aren't that many left. */
 function startLabel() {
   const n = howMany();
-  $("#apply-start").textContent = `${started ? "Continue" : "Start applying"}${n ? ` (${number(n)})` : ""}`;
+  $("#apply-start").textContent = `${started ? "Continue" : "Start applying"} (${number(n ? Math.min(n, remaining) : remaining)})`;
+  $("#apply-start").disabled = !remaining;
+  $("#how-many-hint").textContent = n && remaining < n ? `${remaining ? `Only ${number(remaining)} left` : "None left"} for the app to fill in right now` : "Leave blank for all of them";
+}
+
+/** What the app can and can't fill in, at the top of the screen. Each number opens the jobs it counts. */
+const REACH = {
+  now: ["ready for the app to fill in", "best", "app"],
+  yours: ["Best matches to apply to yourself", "best", "you"],
+  more: ["under Possible that the app could fill in", "possible", "app"],
+};
+function openList(view, fills) {
+  $("#filters [name=fills]").value = fills;
+  $(`#tabs [data-view=${view}]`).click();
+}
+const reachBox = () => el("section", { className: "reach", ariaLabel: "What the app can fill in" },
+  el("div", { className: "tiles" }, ...Object.entries(REACH).map(([key, [label, view, fills]]) => el("button", { type: "button", onclick: () => openList(view, fills) }, el("strong", { id: `reach-${key}`, textContent: "…" }), " ", label))),
+  el("p", { className: "muted", textContent: "Start applying takes Best matches and jobs you saved. It leaves the ones under Possible alone until Claude scores them as a match, or you save them." }));
+const counted = { at: 0, remaining: -1 };
+/** Counting goes through every job, so it's done when something was filled in and otherwise a few times a minute. */
+async function countReach() {
+  if (counted.remaining === remaining && Date.now() - counted.at < 15_000) return;
+  Object.assign(counted, { at: Date.now(), remaining });
+  $("#reach-now").textContent = number(remaining);
+  const count = async (key) => { const [, view, fills] = REACH[key]; $(`#reach-${key}`).textContent = number((await api(`/api/jobs?view=${view}&fills=${fills}&limit=0`)).total); };
+  await Promise.all([count("yours"), count("more")]);
 }
 
 export function showApply(on) {
@@ -181,7 +208,7 @@ function build(s) {
       el("div", { className: "kinds", role: "group", ariaLabel: "Show only" }, ...Object.entries(FILTERS).map(([value, label]) => el("button", { type: "button", value, onclick: () => { if (!on.delete(value)) on.add(value); void tick(); } }, label, " ", el("span")))),
       el("details", { open: !s.details.city }, el("summary", { textContent: "Your details" }), form),
       el("details", { open: !s.account.password }, el("summary", { textContent: "Workday account" }), account)),
-    el("div", { className: "queue" },
+    el("div", { className: "queue" }, reachBox(),
       el("div", { className: "now" }, el("div", {}, el("h2", { id: "apply-job" }), el("p", { id: "apply-step", role: "status" }), el("p", { id: "apply-note", className: "error" }), el("p", { id: "apply-plan", className: "muted" }), howManyBox(), ...Object.keys(TELL).map(tellSwitch)),
         el("button", { id: "apply-start", type: "button", className: "primary", onclick: () => startAll().then(tick, fail) }), el("button", { id: "apply-watch", type: "button", textContent: "Watch", onclick: () => { openWatch(); void tick(); } }), el("button", { id: "apply-stop", type: "button", textContent: "Stop", onclick: () => api("/api/apply/stop", {}).then(tick, fail) })),
       el("div", { id: "applications" })));
@@ -221,12 +248,14 @@ async function tick() {
     $("#apply-job").textContent = live.job ? `${live.job.title} · ${live.job.company}` : "Go through every posting";
     $("#apply-step").textContent = live.step ? stepText(live) : "For each one, best first: write a resume and cover letter, then fill in the form in Chrome. You press Submit, and it moves to the Applied tab. Lever's are set aside with answers to copy instead.";
     $("#apply-note").textContent = live.note;
-    $("#apply-plan").textContent = `Claude plan used: ${percent(s.plan.fiveHour)} of the 5-hour limit, ${percent(s.plan.week)} of the week · ${number(s.remaining)} postings to go${live.batch ? ` · ${number(live.batch.done)} of ${number(live.batch.of)} done in this batch` : ""}`;
+    $("#apply-plan").textContent = `Claude plan used: ${percent(s.plan.fiveHour)} of the 5-hour limit, ${percent(s.plan.week)} of the week${live.batch ? ` · ${number(live.batch.done)} of ${number(live.batch.of)} done in this batch` : ""}`;
     $("#apply-start").hidden = busy;
     $("#apply-stop").hidden = $("#apply-watch").hidden = !busy;
     updateWatch(s, copyAnswers);
     started = !!live.job;
+    remaining = s.remaining;
     startLabel();
+    if (visible) await countReach();
     const list = [...on].sort().join() + JSON.stringify(s.applications);
     if (list !== lastList) {
       lastList = list;
